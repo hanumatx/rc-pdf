@@ -2,6 +2,8 @@
 
 This project runs as one long-lived Node.js service because it combines an Express API with a Telegram bot using long polling. Railway is the recommended host; Vercel's serverless functions do not suit this bot process or the app's writable local state.
 
+Vehicle lookup tries the existing providers first, then uses the `91-azure` endpoint as a final fallback to fill fields still missing, including unmasked engine and chassis values. `/api/vehicle-full` also reports its raw response under `sources.azure_91`.
+
 ## Deploy
 
 1. Rotate the Telegram bot token with BotFather. The original source contained a bot token and Basic-auth credentials; consider both exposed and revoke/replace them. Do not commit secrets.
