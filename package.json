@@ -1,0 +1,23 @@
+{
+  "name": "rc-pdf-service",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Express API and Telegram bot for RC PDF generation",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "axios": "^1.19.0",
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "form-data": "^4.0.6",
+    "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4",
+    "telegraf": "^4.16.3",
+    "tesseract.js": "^6.0.1"
+  }
+}
