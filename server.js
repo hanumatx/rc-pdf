@@ -1388,6 +1388,119 @@ function extractVehicleDataFromVahango(data) {
     };
 }
 
+// ============ 91-AZURE EXTRACTOR (all-fields fallback) ============
+function extractVehicleDataFrom91Azure(response) {
+    const d = response?.data || {};
+    const pick = (...values) => {
+        for (const value of values) {
+            if (value === null || value === undefined) continue;
+            const text = String(value).trim();
+            if (text && !/^(NA|N\/A|NULL|UNDEFINED)$/i.test(text)) return text;
+        }
+        return 'NA';
+    };
+    const toDDMMYYYY = (value) => {
+        const text = pick(value);
+        let match = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:T.*)?$/);
+        if (match) return `${match[3].padStart(2, '0')}/${match[2].padStart(2, '0')}/${match[1]}`;
+        match = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+        if (match) return `${match[1].padStart(2, '0')}/${match[2].padStart(2, '0')}/${match[3]}`;
+        match = text.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/);
+        if (match) {
+            const months = { jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12' };
+            return `${match[1].padStart(2, '0')}/${months[match[2].toLowerCase()] || match[2]}/${match[3]}`;
+        }
+        return text;
+    };
+    const toMonthYear = (value) => {
+        const text = pick(value);
+        let match = text.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?(?:T.*)?$/);
+        if (match) return `${match[2].padStart(2, '0')}/${match[1]}`;
+        match = text.match(/^(\d{1,2})\/(\d{4})$/);
+        if (match) return `${match[1].padStart(2, '0')}/${match[2]}`;
+        match = text.match(/^([A-Za-z]{3})\s+(\d{4})$/);
+        if (match) {
+            const months = { jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12' };
+            return `${months[match[1].toLowerCase()] || match[1]}/${match[2]}`;
+        }
+        return text;
+    };
+
+    const regnNo = pick(d.rc_number, d.registration_number);
+    const address = pick(d.present_address, d.permanent_address);
+    const stateCodeRaw = pick(d.rtoData?.state?.state_code, d.rto_code, regnNo.slice(0, 2));
+    const stateCode = stateCodeRaw === 'NA' ? 'NA' : stateCodeRaw.slice(0, 2).toUpperCase();
+    const state = pick(d.rtoData?.state?.state_name, STATE_MAP[stateCode]);
+    const engine = d.response_metadata?.masked_engine ? 'NA' : pick(d.vehicle_engine_number);
+    const chassis = d.response_metadata?.masked_chassis ? 'NA' : pick(d.vehicle_chasi_number);
+    const maskedId = (value) => /X{3,}|\*{3,}|[*●•]/i.test(String(value));
+    const financerDetails = pick(d.financer);
+    const financed = d.financed === true || /^(true|yes|1)$/i.test(String(d.financed)) || financerDetails !== 'NA';
+    const fitnessExpiry = toDDMMYYYY(d.fit_up_to);
+    const insuranceExpiry = toDDMMYYYY(d.insurance_upto || d.sell_car?.insurance?.expiry);
+    const pucExpiry = toDDMMYYYY(d.pucc_upto);
+    const pincode = address.match(/\b\d{6}\b/)?.[0] || 'NA';
+    const variant = pick(d.variant?.variant_name, d.variant?.name, d.modelData?.v_model_display_name);
+
+    return {
+        regnNo,
+        dateOfRegn: toDDMMYYYY(d.registration_date),
+        engineNumber: maskedId(engine) ? 'NA' : engine,
+        chassisNumber: maskedId(chassis) ? 'NA' : chassis,
+        regnValidity: fitnessExpiry,
+        ownerName: pick(d.owner_name),
+        sonOf: pick(d.father_name),
+        address,
+        ownerSerial: pick(d.owner_number),
+        maker: pick(d.maker_description, d.makeData?.v_make_display_name),
+        model: pick(d.maker_model, d.modelData?.v_model_display_name),
+        fuelType: pick(d.fuel_type, d.sell_car?.fuel_type),
+        vehicleClass: pick(d.vehicle_category_description, d.vehicle_category),
+        cylinders: pick(d.no_cylinders),
+        cubicCapacity: pick(d.cubic_capacity),
+        manufacturingDate: toMonthYear(d.manufacturing_date_formatted || d.manufacturing_date),
+        manufacturerDate: toMonthYear(d.manufacturing_date_formatted || d.manufacturing_date),
+        stateCode,
+        normsType: pick(d.norms_type),
+        registeredAt: pick(d.registered_at, d.rtoData?.rto?.rto_name),
+        seatCapacity: pick(d.seat_capacity),
+        unladenWeight: pick(d.unladen_weight),
+        wheelbase: pick(d.wheelbase),
+        bodyType: pick(d.body_type),
+        color: pick(d.color),
+        financerDetails,
+        financed,
+        insuranceCompany: pick(d.insurance_company),
+        insurancePolicyNumber: pick(d.insurance_policy_number),
+        insuranceExpiryDate: insuranceExpiry,
+        insuranceUpto: insuranceExpiry,
+        pucNumber: pick(d.pucc_number),
+        pucExpiryDate: pucExpiry,
+        fitnessExpiryDate: fitnessExpiry,
+        fitUpTo: fitnessExpiry,
+        taxPaidUpto: toDDMMYYYY(d.tax_paid_upto || d.tax_upto),
+        taxUpto: toDDMMYYYY(d.tax_upto || d.tax_paid_upto),
+        vehicleStatus: pick(d.rc_status),
+        blacklistStatus: pick(d.blacklist_status),
+        permitType: pick(d.permit_type),
+        permitNumber: pick(d.permit_number, d.national_permit_number),
+        permitIssueDate: toDDMMYYYY(d.permit_issue_date),
+        permitValidFrom: toDDMMYYYY(d.permit_valid_from),
+        permitValidUpto: toDDMMYYYY(d.permit_valid_upto, d.national_permit_upto),
+        vehicleCategory: pick(d.vehicle_category_description, d.vehicle_category),
+        vehicleGrossWeight: pick(d.vehicle_gross_weight),
+        sleeperCapacity: pick(d.sleeper_capacity),
+        standingCapacity: pick(d.standing_capacity),
+        yearOfPurchase: pick(d.yearofPurchase, d.sell_car?.manufacturing_year),
+        pincode,
+        city: 'NA',
+        state,
+        vehicleAge: 'NA',
+        variant,
+        nocDetails: pick(d.noc_details)
+    };
+}
+
 function extractVehicleData(data, source) {
     if (source === 'v2') {
         const signzyData = data.meta_data?.signzy_response?.result || {};
@@ -2026,6 +2139,21 @@ async function getVehicleData(vehicleNumber) {
             console.error('Lodi API error:', e.message);
         }
 
+        // ============ 91-AZURE (final fallback for any remaining field) ============
+        let azure91Data = null;
+        try {
+            const azure91Url = `https://91-azure.vercel.app/rc?regNo=${encodeURIComponent(cleanNumber)}`;
+            const azure91Res = await axios.get(azure91Url, {
+                timeout: 15000,
+                headers: { 'Accept': 'application/json' }
+            });
+            if (azure91Res.data?.data && typeof azure91Res.data.data === 'object') {
+                azure91Data = extractVehicleDataFrom91Azure(azure91Res.data);
+            }
+        } catch (e) {
+            console.error('91-Azure API error:', e.message);
+        }
+
         const template = {
             regnNo: 'NA', dateOfRegn: 'NA', regnValidity: 'NA', chassisNumber: 'NA',
             engineNumber: 'NA', ownerName: 'NA', sonOf: 'NA', address: 'NA',
@@ -2058,7 +2186,8 @@ async function getVehicleData(vehicleNumber) {
             { name: 'randkikichut',  data: randData },
             { name: 'chuchirandiki', data: chuchiData },
             { name: 'nbinsurance',   data: nbData },
-            { name: 'lodi',          data: lodiData }       // last — only fill still-missing (NO engine/chassis)
+            { name: 'lodi',          data: lodiData },
+            { name: '91-azure',      data: azure91Data }    // final fallback — fills any remaining detail
         ];
 
         // Helpers for masked detection (local to getVehicleData)
@@ -4119,6 +4248,13 @@ app.get('/api/vehicle-full', async (req, res) => {
             if (lodiRes.data) result.sources.lodi = { success: true, data: lodiRes.data };
         } catch (e) { result.sources.lodi = { success: false, error: e.message }; }
 
+        try {
+            const azure91Res = await axios.get(`https://91-azure.vercel.app/rc?regNo=${encodeURIComponent(cleanNumber)}`, {
+                timeout: 10000, headers: { 'Accept': 'application/json' }
+            });
+            if (azure91Res.data) result.sources.azure_91 = { success: true, data: azure91Res.data };
+        } catch (e) { result.sources.azure_91 = { success: false, error: e.message }; }
+
         const mergedData = await getVehicleData(cleanNumber);
         result.merged = mergedData;
 
@@ -4176,6 +4312,7 @@ fs.mkdir(DATA_DIR, { recursive: true }).then(() => bot.launch())
     console.log(`   4. cjp-mu  ← engine/chassis`);
     console.log(`   5. primary / cjpindiax / randkikichut / chuchirandiki / nbinsurance`);
     console.log(`   6. lodi     ← last, only fill still-missing (NO engine/chassis)`);
+    console.log(`   7. 91-azure ← final fallback for all remaining details`);
     console.log(`\n🔒 Owner: Vahango unmasked name first, else other APIs — never S***AR / ****`);
     console.log(`🔑 Engine/Chassis: cjp-mu → kknkn only (Vahango/Lodi XXXX skipped)`);
     console.log(`📅 Dates (fitness/regnValidity/insurance): Vahango → DD/MM/YYYY`);
