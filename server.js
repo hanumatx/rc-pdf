@@ -34,6 +34,7 @@ const RAZORPAY_PAYMENT_URL = process.env.RAZORPAY_PAYMENT_URL || "https://razorp
 // ============ CONSTANTS ============
 const DATA_DIR = process.env.DATA_DIR || __dirname;
 const USERS_FILE = path.join(DATA_DIR, 'users.json');
+const TELEGRAM_BACKUP_STATE_FILE = path.join(DATA_DIR, 'telegram-backup-state.json');
 
 // ============ PRICE PLANS ============
 const PLANS = {
@@ -54,6 +55,8 @@ const STATE_MAP = {
 
 // ============ AWAITING UTR STATE (in-memory) ============
 const awaitingUtr = new Map();
+const restoreRequests = new Map();
+const pendingRestores = new Map();
 const AWAIT_UTR_TTL = 5 * 60 * 1000; // 5 minutes
 
 function setAwaitingUtr(userId) {
@@ -89,13 +92,104 @@ async function getUsers() {
     try {
         const data = await fs.readFile(USERS_FILE, 'utf-8');
         return JSON.parse(data);
+    } catch (error) {
+        if (error.code === 'ENOENT') return {};
+        throw error;
+    }
+}
+
+async function saveUsers(users) {
+    const temporaryPath = `${USERS_FILE}.tmp`;
+    await fs.writeFile(temporaryPath, JSON.stringify(users, null, 2));
+    await fs.rename(temporaryPath, USERS_FILE);
+    if (ADMIN_ID) {
+        if (telegramBackupTimer) clearTimeout(telegramBackupTimer);
+        telegramBackupTimer = null;
+        try {
+            await enqueueTelegramBackup();
+        } catch (error) {
+            console.error('User data saved locally; Telegram backup will retry:', error.message);
+        }
+    }
+}
+
+// Keep a single, refreshed JSON backup in the admin's private Telegram chat.
+// Updates are debounced so a burst of related writes produces one upload.
+let telegramBackupTimer = null;
+let telegramBackupQueue = Promise.resolve();
+
+function enqueueTelegramBackup() {
+    const currentBackup = telegramBackupQueue.then(refreshTelegramBackup);
+    telegramBackupQueue = currentBackup.catch((error) => {
+        console.error('Telegram backup failed:', error.message);
+        const status = error.response?.error_code;
+        if ((status == null || status === 429 || status >= 500) && !telegramBackupTimer) {
+            scheduleTelegramBackup(30000);
+        }
+    });
+    return currentBackup;
+}
+
+function scheduleTelegramBackup(delayMs = 1500) {
+    if (!ADMIN_ID) return;
+    if (telegramBackupTimer) clearTimeout(telegramBackupTimer);
+    telegramBackupTimer = setTimeout(() => {
+        telegramBackupTimer = null;
+        enqueueTelegramBackup().catch(() => {});
+    }, delayMs);
+    telegramBackupTimer.unref?.();
+}
+
+async function readTelegramBackupState() {
+    try {
+        return JSON.parse(await fs.readFile(TELEGRAM_BACKUP_STATE_FILE, 'utf8'));
     } catch {
         return {};
     }
 }
 
-async function saveUsers(users) {
-    await fs.writeFile(USERS_FILE, JSON.stringify(users, null, 2));
+async function writeTelegramBackupState(state) {
+    const temporaryPath = `${TELEGRAM_BACKUP_STATE_FILE}.tmp`;
+    await fs.writeFile(temporaryPath, JSON.stringify(state, null, 2));
+    await fs.rename(temporaryPath, TELEGRAM_BACKUP_STATE_FILE);
+}
+
+async function refreshTelegramBackup() {
+    if (!ADMIN_ID) return;
+    const users = await getUsers();
+    const payload = Buffer.from(JSON.stringify({
+        format: 'rc-pdf-user-backup',
+        version: 1,
+        updatedAt: new Date().toISOString(),
+        users
+    }, null, 2));
+    if (payload.length > 49 * 1024 * 1024) {
+        throw new Error('users backup exceeds Telegram file size limit');
+    }
+
+    const state = await readTelegramBackupState();
+    const media = {
+        type: 'document',
+        media: { source: payload, filename: 'users-backup.json' },
+        caption: `Automatic user and credit backup · ${new Date().toISOString()}`
+    };
+
+    if (state.messageId) {
+        try {
+            await bot.telegram.editMessageMedia(ADMIN_ID, state.messageId, undefined, media);
+            await writeTelegramBackupState({ messageId: state.messageId, updatedAt: new Date().toISOString() });
+            return;
+        } catch (error) {
+            if (error.response?.error_code !== 400) throw error;
+        }
+    }
+
+    const message = await bot.telegram.sendDocument(
+        ADMIN_ID,
+        { source: payload, filename: 'users-backup.json' },
+        { caption: media.caption }
+    );
+    await writeTelegramBackupState({ messageId: message.message_id, updatedAt: new Date().toISOString() });
 }
 
 async function getUser(userId) {
@@ -2368,6 +2462,7 @@ bot.start(async (ctx) => {
     const isAdmin = String(userId) === ADMIN_ID;
 
     if (isAdmin) {
+        scheduleTelegramBackup(0);
         const users = await getUsers();
         return ctx.reply(
 `👑 Welcome Admin!
@@ -2384,6 +2479,8 @@ bot.start(async (ctx) => {
 /start - Show this menu
 /rc MH05EB5066 - Generate RC PDF (FREE)
 /addcredit USER_ID CREDITS
+/backup - Refresh the private Telegram data backup
+/restore - Restore from a backup file
 /users
 
 📊 Total Users: ${Object.keys(users).length}`
@@ -2439,6 +2536,104 @@ Generate official RC PDF (Registration Certificate) for any vehicle in India.
             [Markup.button.callback('💰 Check Balance', 'check_balance')]
         ])
     );
+});
+
+// ============ TELEGRAM BACKUP AND RESTORE ============
+function isAdmin(ctx) {
+    return String(ctx.from?.id || '') === ADMIN_ID;
+}
+
+function validateUsersBackup(parsed) {
+    const users = parsed?.format === 'rc-pdf-user-backup' ? parsed.users : parsed;
+    if (!users || typeof users !== 'object' || Array.isArray(users)) {
+        throw new Error('Backup must contain a users object.');
+    }
+    for (const [userId, user] of Object.entries(users)) {
+        if (!/^\d+$/.test(userId) || !user || typeof user !== 'object' || Array.isArray(user)) {
+            throw new Error('Backup contains an invalid user record.');
+        }
+        if (!Number.isSafeInteger(Number(user.credits)) || Number(user.credits) < 0) {
+            throw new Error('Backup contains an invalid credit balance.');
+        }
+        if (user.transactions != null && !Array.isArray(user.transactions)) {
+            throw new Error('Backup contains an invalid transaction list.');
+        }
+    }
+    return users;
+}
+
+bot.command('backup', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.reply('This command is for the admin only.');
+    if (telegramBackupTimer) clearTimeout(telegramBackupTimer);
+    telegramBackupTimer = null;
+    try {
+        await enqueueTelegramBackup();
+        return ctx.reply('Latest user and credit backup was refreshed in this private chat.');
+    } catch {
+        return ctx.reply('Backup upload failed. I will retry automatically; check that the bot can message you.');
+    }
+});
+
+bot.command('restore', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.reply('This command is for the admin only.');
+    restoreRequests.set(String(ctx.from.id), Date.now() + 5 * 60 * 1000);
+    return ctx.reply('Send the users-backup.json file here within 5 minutes. I will show a preview before replacing current data.');
+});
+
+bot.command('cancelrestore', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.reply('This command is for the admin only.');
+    restoreRequests.delete(String(ctx.from.id));
+    pendingRestores.delete(String(ctx.from.id));
+    return ctx.reply('Restore cancelled. Current user data was not changed.');
+});
+
+bot.command('confirmrestore', async (ctx) => {
+    if (!isAdmin(ctx)) return ctx.reply('This command is for the admin only.');
+    const adminId = String(ctx.from.id);
+    const pending = pendingRestores.get(adminId);
+    if (!pending || Date.now() > pending.expiresAt) {
+        pendingRestores.delete(adminId);
+        return ctx.reply('No pending restore. Run /restore and send a backup file first.');
+    }
+    const temporaryPath = `${USERS_FILE}.restore.tmp`;
+    await fs.writeFile(temporaryPath, JSON.stringify(pending.users, null, 2));
+    await fs.rename(temporaryPath, USERS_FILE);
+    pendingRestores.delete(adminId);
+    scheduleTelegramBackup(0);
+    return ctx.reply(`Restore complete: ${Object.keys(pending.users).length} user records loaded. A fresh backup is queued.`);
+});
+
+bot.on('document', async (ctx) => {
+    if (!isAdmin(ctx)) return;
+    const adminId = String(ctx.from.id);
+    const expiresAt = restoreRequests.get(adminId);
+    if (!expiresAt) return;
+    if (Date.now() > expiresAt) {
+        restoreRequests.delete(adminId);
+        return ctx.reply('Restore request expired. Run /restore to try again.');
+    }
+
+    const document = ctx.message.document;
+    if (!document.file_name?.toLowerCase().endsWith('.json') || (document.file_size || 0) > 5 * 1024 * 1024) {
+        return ctx.reply('Please send a JSON backup file smaller than 5 MB.');
+    }
+
+    try {
+        const fileUrl = await bot.telegram.getFileLink(document.file_id);
+        const response = await axios.get(fileUrl.href || String(fileUrl), {
+            responseType: 'arraybuffer',
+            timeout: 15000,
+            maxContentLength: 5 * 1024 * 1024
+        });
+        const parsed = JSON.parse(Buffer.from(response.data).toString('utf8'));
+        const users = validateUsersBackup(parsed);
+        restoreRequests.delete(adminId);
+        pendingRestores.set(adminId, { users, expiresAt: Date.now() + 5 * 60 * 1000 });
+        return ctx.reply(`Backup looks valid and contains ${Object.keys(users).length} user records. This will replace current data. Send /confirmrestore to continue or /cancelrestore to cancel.`);
+    } catch (error) {
+        console.error('Backup file validation failed:', error.message);
+        return ctx.reply('Could not read that backup. Send a valid users-backup.json file and try again.');
+    }
 });
 
 // ============ PLANS COMMAND ============
@@ -3942,6 +4137,7 @@ app.get('/health', (req, res) => {
 fs.mkdir(DATA_DIR, { recursive: true }).then(() => bot.launch())
     .then(() => {
         console.log('🤖 Telegram Bot is running!');
+        scheduleTelegramBackup(0);
         app.listen(port, () => {
     console.log(`✅ Server running on http://localhost:${port}`);
     console.log(`\n📌 APIs:`);
