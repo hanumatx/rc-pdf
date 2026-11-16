@@ -2582,7 +2582,9 @@ async function verifyUtrViaRazorpay(utr) {
         const data = response.data;
 
         if (!data || data.found !== true || !Array.isArray(data.results) || data.results.length === 0) {
-            return { verified: false, message: 'UTR not found on Razorpay. Please check and try again.' };
+            const detail = data?.message || data?.error || data?.detail || 'No matching payment returned by the API.';
+            console.warn('Razorpay payment ID lookup returned no match:', { id: cleanId, found: data?.found, detail });
+            return { verified: false, message: `Payment ID lookup returned no match: ${detail}` };
         }
 
         const result = data.results[0];
@@ -2683,8 +2685,11 @@ async function findPaymentByReceiptFields(screenshotDetails) {
         }
         return { verified: true, transaction: candidates[0] };
     } catch (error) {
-        console.error('ID-less Razorpay lookup error:', error.message);
-        return { verified: false, message: 'The ID-less verification endpoint could not be queried. No credits were added.' };
+        const status = error.response?.status;
+        const apiDetail = error.response?.data?.message || error.response?.data?.error || error.response?.data?.detail;
+        const detail = [status ? `HTTP ${status}` : '', error.code || '', apiDetail || error.message || 'request failed'].filter(Boolean).join(' · ');
+        console.error('ID-less Razorpay lookup error:', detail);
+        return { verified: false, message: `The ID-less verification endpoint failed (${detail}). No credits were added.` };
     }
 }
 
