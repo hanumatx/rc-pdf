@@ -2499,14 +2499,6 @@ function extractPaymentDetailsFromText(text) {
     };
 }
 
-function getTodayIndiaDate() {
-    const parts = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'
-    }).formatToParts(new Date());
-    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
-    return `${values.year}-${values.month}-${values.day}`;
-}
-
 function matchScreenshotToVerifiedPayment(screenshot, transaction) {
     const verifiedDate = normalizePaymentDate(transaction?.date);
     const verifiedTime = normalizePaymentTime(transaction?.time);
@@ -2516,10 +2508,6 @@ function matchScreenshotToVerifiedPayment(screenshot, transaction) {
     const verifiedAmount = Number(transaction?.amount);
 
     if (!verifiedDate) return 'The verification API did not return a readable payment date. No credits were added.';
-    if (verifiedDate !== getTodayIndiaDate()) {
-        return `Payment is from ${verifiedDate}; only payments dated today (${getTodayIndiaDate()} India time) are accepted.`;
-    }
-
     const normId = value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
     const verifiedIds = [transaction?.txn_id, transaction?.utr].map(normId).filter(Boolean);
     const screenshotId = normId(screenshot?.paymentId);
@@ -2661,7 +2649,7 @@ async function findPaymentByReceiptFields(screenshotDetails) {
             .filter(txn => txn.txn_id && matchScreenshotToVerifiedPayment(screenshotDetails, txn) === null);
 
         if (candidates.length === 0) {
-            return { verified: false, message: 'No successful payment matched the screenshot date, time, and amount for today.' };
+            return { verified: false, message: 'No successful payment in the latest five matched the screenshot fields.' };
         }
         if (candidates.length > 1) {
             return { verified: false, message: 'More than one payment matched those receipt fields, so no payment was credited. Please use a receipt with a readable payment ID.' };
@@ -2698,7 +2686,7 @@ async function creditMatchedPayment(ctx, userId, verifyRes, screenshotDetails, l
         const sameUser = String(usedByUser) === String(userId);
         const currentUser = await getUser(userId);
         return ctx.reply(sameUser
-            ? `⚠️ This payment was already credited to your account.\nUTR: ${verifiedTxnId}\nBalance: ${currentUser.credits || 0} credits.`
+            ? `⚠️ Credit already credited. This payment was already credited to your account.\nUTR: ${verifiedTxnId}\nBalance: ${currentUser.credits || 0} credits.`
             : `⚠️ This payment has already been claimed by another account.\nUTR: ${verifiedTxnId}`);
     }
 
@@ -3392,7 +3380,7 @@ bot.on('photo', async (ctx) => {
         if (previouslyCredited) {
             await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
             const account = String(previouslyCredited.userId) === String(userId) ? 'your account' : 'another account';
-            return ctx.reply(`⚠️ This payment was already credited to ${account}. It will not be verified or credited again.`);
+            return ctx.reply(`⚠️ Credit already credited. This payment was already credited to ${account}; it will not be credited again.`);
         }
 
         await ctx.reply('Searching the latest five transactions in the Razorpay verification API and matching the receipt...');
@@ -4006,7 +3994,7 @@ fs.mkdir(DATA_DIR, { recursive: true }).then(() => bot.launch())
     console.log(`\n💳 Plans:`);
     console.log(`   ₹20 → 1 Credit | ₹40 → 2 Credits`);
     console.log(`   ₹100 → 5 Credits | ₹200 → 12 Credits`);
-    console.log(`\n📸 Screenshot OCR → Razorpay lookup → 3 of 4 fields + same-day India date → Credit`);
+    console.log(`\n📸 Screenshot OCR → Razorpay lookup → 3 of 4 fields → Credit`);
     console.log(`🔒 One UTR = One Credit Only!`);
     console.log(`👑 Admin ID: ${ADMIN_ID} - Unlimited PDF Access!`);
     console.log(`\n📄 RC PDF Templates:`);
