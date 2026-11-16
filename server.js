@@ -203,7 +203,7 @@ async function updateUser(userId, data) {
     await saveUsers(users);
 }
 
-async function addCredit(userId, txnId, amount, planKey) {
+async function addCredit(userId, txnId, amount, planKey, verifiedPayment = null) {
     const user = await getUser(userId);
     const plan = PLANS[planKey];
 
@@ -242,6 +242,9 @@ async function addCredit(userId, txnId, amount, planKey) {
         credits_added: creditsToAdd,
         plan: planKey || 'custom',
         date: new Date().toISOString(),
+        payment_date: verifiedPayment?.date || null,
+        payment_time: verifiedPayment?.time || null,
+        payment_id: verifiedPayment?.utr || txnId || null,
         type: 'credit'
     });
     delete user.selectedPlan;
@@ -2605,6 +2608,27 @@ async function verifyUtrViaRazorpay(utr) {
     }
 }
 
+async function findPreviouslyCreditedPayment(screenshotDetails) {
+    const users = await getUsers();
+    const screenshotId = String(screenshotDetails?.paymentId || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const screenshotDate = screenshotDetails?.date;
+    const screenshotTime = screenshotDetails?.time;
+    const screenshotAmount = Number(screenshotDetails?.amount);
+    for (const [userId, user] of Object.entries(users)) {
+        for (const txn of user.transactions || []) {
+            if (txn.type !== 'credit') continue;
+            const savedIds = [txn.txn_id, txn.payment_id].map(value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, ''));
+            if (screenshotId && savedIds.includes(screenshotId)) return { userId, transaction: txn };
+            const receiptMatches = screenshotDate && screenshotTime && Number.isFinite(screenshotAmount) &&
+                normalizePaymentDate(txn.payment_date) === screenshotDate &&
+                normalizePaymentTime(txn.payment_time) === screenshotTime &&
+                Math.round(Number(txn.amount) * 100) === Math.round(screenshotAmount * 100);
+            if (receiptMatches) return { userId, transaction: txn };
+        }
+    }
+    return null;
+}
+
 async function findPaymentByReceiptFields(screenshotDetails) {
     try {
         // The ID-less endpoint is used only to locate a successful payment by receipt fields.
@@ -2620,6 +2644,7 @@ async function findPaymentByReceiptFields(screenshotDetails) {
         if (!Array.isArray(rows) || rows.length === 0) {
             return { verified: false, message: 'The ID-less verification endpoint did not return a payment list to search.' };
         }
+        rows = rows.slice(0, 5); // The endpoint's newest five transactions only.
 
         const candidates = rows.filter(row => String(row?.payment || row?.status || '').toLowerCase() === 'success')
             .map(row => ({
@@ -2681,7 +2706,7 @@ async function creditMatchedPayment(ctx, userId, verifyRes, screenshotDetails, l
     const planKey = planKeyFromAmount(amount);
     if (!planKey) return ctx.reply(`⚠️ Payment verified, but ₹${amount} does not exactly match an available plan (₹20, ₹40, ₹100, or ₹200). No credits were added.`);
     const plan = PLANS[planKey];
-    const creditResult = await addCredit(userId, verifiedTxnId, amount, planKey);
+    const creditResult = await addCredit(userId, verifiedTxnId, amount, planKey, verifyRes.transaction);
     if (!creditResult.success) return ctx.reply(`⚠️ ${creditResult.message}\nUTR: ${verifiedTxnId}`);
 
     await ctx.reply(`✅ Payment verified and credited!\n\nPayment ID: ${verifiedTxnId}\nAmount: ₹${amount}\nPayment date: ${verifyRes.transaction.date}\nPayment time: ${verifyRes.transaction.time}\nMatched fields: 3 or more of 4\nCredits added: +${plan.credits}\nNew balance: ${creditResult.user.credits} credits.`);
@@ -3363,39 +3388,18 @@ bot.on('photo', async (ctx) => {
         const imageBuffer = Buffer.from(response.data);
 
         const paymentDetails = await extractPaymentDetailsFromImage(imageBuffer);
-        const paymentId = paymentDetails.paymentId;
-
-        if (!paymentId) {
+        const previouslyCredited = await findPreviouslyCreditedPayment(paymentDetails);
+        if (previouslyCredited) {
             await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
-            const fieldsReadable = paymentDetails.date && paymentDetails.time && Number.isFinite(Number(paymentDetails.amount));
-            if (!fieldsReadable) {
-                return ctx.reply('⚠️ Payment ID OCR failed, and I could not read all three fallback fields (date, time, amount). Please send a clearer original receipt. No credits were added.');
-            }
-            await ctx.reply('Payment ID was not readable. Searching the verification API by today’s exact date, time, and amount...');
-            const lookup = await findPaymentByReceiptFields(paymentDetails);
-            if (!lookup.verified) return ctx.reply(`⚠️ Payment not credited. ${lookup.message}`);
-            return creditMatchedPayment(ctx, userId, lookup, paymentDetails, '');
+            const account = String(previouslyCredited.userId) === String(userId) ? 'your account' : 'another account';
+            return ctx.reply(`⚠️ This payment was already credited to ${account}. It will not be verified or credited again.`);
         }
 
-        await ctx.reply(
-            `🔍 Verifying UTR with Razorpay...\n📋 UTR: ${paymentId}`
-        );
-
-        const verifyRes = await verifyUtrViaRazorpay(paymentId);
-
-        if (!verifyRes.verified) {
-            await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
-            const fieldsReadable = paymentDetails.date && paymentDetails.time && Number.isFinite(Number(paymentDetails.amount));
-            if (fieldsReadable) {
-                await ctx.reply('Payment ID was not verified. Checking the ID-less endpoint against the screenshot date, time, and amount...');
-                const lookup = await findPaymentByReceiptFields(paymentDetails);
-                if (lookup.verified) return creditMatchedPayment(ctx, userId, lookup, paymentDetails, '');
-                return ctx.reply(`⚠️ Payment not credited. ID check: ${verifyRes.message} Date/time/amount lookup: ${lookup.message}`);
-            }
-            return ctx.reply(`⚠️ Payment not credited. ${verifyRes.message} The screenshot did not provide all three fallback fields (date, time, amount).`);
-        }
-
-        await creditMatchedPayment(ctx, userId, verifyRes, paymentDetails, paymentId);
+        await ctx.reply('Searching the latest five transactions in the Razorpay verification API and matching the receipt...');
+        const lookup = await findPaymentByReceiptFields(paymentDetails);
+        await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
+        if (!lookup.verified) return ctx.reply(`⚠️ Payment not credited. ${lookup.message}`);
+        return creditMatchedPayment(ctx, userId, lookup, paymentDetails, paymentDetails.paymentId || '');
 
     } catch (error) {
         console.error('Photo handler error:', error);
