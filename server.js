@@ -2495,13 +2495,17 @@ function extractPaymentDetailsFromText(text) {
         String(text).match(/\bpay[-.\s:]+([a-zA-Z0-9]{10,24})\b/i);
     let paymentId = paymentIdMatch ? (paymentIdMatch[1].startsWith('pay_') ? paymentIdMatch[1] : `pay_${paymentIdMatch[1]}`) : null;
 
-    // Require a labeled amount so unrelated numbers (IDs, dates, balances) cannot be mistaken for the paid amount.
+    // Prefer a labeled or currency-marked amount; use a unique supported plan amount only as an OCR fallback.
     const amountMatches = [...String(text).matchAll(/\b(?:amount\s*(?:paid|received)?|paid|total)\b\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)/ig)];
     let foundAmounts = amountMatches.map(m => Number(m[1].replace(/,/g, ''))).filter(Number.isFinite);
     if (foundAmounts.length === 0) {
         // Some receipts show only a currency-marked amount without a label.
         foundAmounts = [...String(text).matchAll(/(?:₹|\bINR\b|\bRs\.?\s*)\s*([0-9][0-9,]*(?:\.\d{1,2})?)/ig)]
             .map(m => Number(m[1].replace(/,/g, ''))).filter(Number.isFinite);
+    }
+    if (foundAmounts.length === 0) {
+        foundAmounts = [...String(text).matchAll(/\b(20|40|100|200)(?:\.00)?\b/g)]
+            .map(m => Number(m[1]));
     }
     const amounts = [...new Set(foundAmounts)];
     const amount = amounts.length === 1 ? amounts[0] : null;
@@ -2657,13 +2661,13 @@ async function findPaymentByReceiptFields(screenshotDetails) {
         }
         rows = rows.slice(0, 5); // The endpoint's newest five transactions only.
 
-        const candidates = rows.map(row => row?.data && typeof row.data === 'object' ? { ...row, ...row.data } : row)
+        const checkedRows = rows.map(row => row?.data && typeof row.data === 'object' ? { ...row, ...row.data } : row)
             .filter(row => ['success', 'captured', 'paid', 'completed'].includes(String(row?.payment || row?.status || row?.payment_status || row?.paymentStatus || '').toLowerCase()))
             .map(row => {
                 const timestamp = row.created_at || row.createdAt || row.created || '';
                 const paymentId = row.txn_id || row.transaction_id || row.id || row.payment_id || row.paymentId || '';
                 const amountValue = row.money ?? row.amount ?? row.amount_paid ?? row.amountInRupees ?? '';
-                return {
+                const txn = {
                     amount: Number.parseFloat(String(amountValue).replace(/[^0-9.]/g, '')),
                     payer: row.name || row.customer || 'Unknown',
                     phone: row.phone || 'N/A',
@@ -2674,11 +2678,20 @@ async function findPaymentByReceiptFields(screenshotDetails) {
                     time: row.time || timestamp,
                     source: row.source || 'razorpay'
                 };
-            })
-            .filter(txn => txn.txn_id && matchScreenshotToVerifiedPayment(screenshotDetails, txn) === null);
+                return { txn, mismatch: matchScreenshotToVerifiedPayment(screenshotDetails, txn) };
+            });
+        const candidates = checkedRows.filter(item => item.txn.txn_id && !item.mismatch).map(item => item.txn);
 
         if (candidates.length === 0) {
-            return { verified: false, message: 'No successful payment in the latest five matched the screenshot fields.' };
+            const closest = checkedRows
+                .filter(item => item.txn.txn_id)
+                .sort((a, b) => {
+                    const count = message => Number(message?.match(/Only (\d) of 4/)?.[1] || (message ? 0 : 4));
+                    return count(b.mismatch) - count(a.mismatch);
+                })[0];
+            const ocrSummary = `OCR read date=${screenshotDetails?.date || 'unreadable'}, time=${screenshotDetails?.time || 'unreadable'}, amount=${Number.isFinite(Number(screenshotDetails?.amount)) ? screenshotDetails.amount : 'unreadable'}, payment ID=${screenshotDetails?.paymentId ? 'detected' : 'unreadable'}`;
+            const mismatch = closest?.mismatch || 'No successful transaction with a payment ID was returned.';
+            return { verified: false, message: `No successful payment in the latest five matched. ${ocrSummary}. Closest API record: ${mismatch}` };
         }
         if (candidates.length > 1) {
             return { verified: false, message: 'More than one payment matched those receipt fields, so no payment was credited. Please use a receipt with a readable payment ID.' };
