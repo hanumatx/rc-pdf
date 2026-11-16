@@ -2443,6 +2443,14 @@ async function uploadToTempfile(pdfBytes, filename) {
 function normalizePaymentDate(value) {
     if (!value) return null;
     const s = String(value).trim();
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)) {
+        const timestamp = new Date(s);
+        if (!Number.isNaN(timestamp.getTime())) {
+            const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(timestamp);
+            const fields = Object.fromEntries(parts.map(part => [part.type, part.value]));
+            return `${fields.year}-${fields.month}-${fields.day}`;
+        }
+    }
     let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
     if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
     m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
@@ -2453,12 +2461,25 @@ function normalizePaymentDate(value) {
         const month = months[m[2].toLowerCase()];
         if (month) return `${m[3]}-${month}-${m[1].padStart(2, '0')}`;
     }
+    m = s.match(/^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})$/);
+    if (m) {
+        const months = { jan:'01', january:'01', feb:'02', february:'02', mar:'03', march:'03', apr:'04', april:'04', may:'05', jun:'06', june:'06', jul:'07', july:'07', aug:'08', august:'08', sep:'09', sept:'09', september:'09', oct:'10', october:'10', nov:'11', november:'11', dec:'12', december:'12' };
+        const month = months[m[1].toLowerCase()];
+        if (month) return `${m[3]}-${month}-${m[2].padStart(2, '0')}`;
+    }
     return null;
 }
 
 function normalizePaymentTime(value) {
     if (!value) return null;
-    const m = String(value).trim().match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+    const raw = String(value).trim();
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw)) {
+        const timestamp = new Date(raw);
+        if (!Number.isNaN(timestamp.getTime())) {
+            return new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(timestamp);
+        }
+    }
+    const m = raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?(?:\s*(?:IST|UTC))?$/i);
     if (!m) return null;
     let hour = Number(m[1]);
     const minute = Number(m[2]);
@@ -2571,7 +2592,7 @@ async function verifyUtrViaRazorpay(utr) {
             return { verified: false, message: `Payment status is "${result.payment}". Only successful payments can be credited.` };
         }
 
-        const amount = parseFloat(result.money || '0');
+        const amount = Number.parseFloat(String(result.money ?? result.amount ?? result.amount_paid ?? '0').replace(/[^0-9.]/g, ''));
         if (!amount || amount < 20) {
             return { verified: false, message: `Amount ₹${amount} is less than minimum ₹20.` };
         }
@@ -2583,10 +2604,10 @@ async function verifyUtrViaRazorpay(utr) {
                 payer: result.name || result.customer || 'Unknown',
                 phone: result.phone || 'N/A',
                 status: result.payment,
-                txn_id: result.txn_id || cleanId,
-                utr: result.utr || cleanId,
-                date: result.date || '',
-                time: result.time || '',
+                txn_id: result.txn_id || result.transaction_id || result.id || result.payment_id || cleanId,
+                utr: result.utr || result.payment_id || result.paymentId || cleanId,
+                date: result.date || result.created_at || result.createdAt || '',
+                time: result.time || result.created_at || result.createdAt || '',
                 source: result.source || 'razorpay'
             }
         };
@@ -2634,18 +2655,24 @@ async function findPaymentByReceiptFields(screenshotDetails) {
         }
         rows = rows.slice(0, 5); // The endpoint's newest five transactions only.
 
-        const candidates = rows.filter(row => String(row?.payment || row?.status || '').toLowerCase() === 'success')
-            .map(row => ({
-                amount: Number.parseFloat(String(row.money ?? row.amount ?? '').replace(/[^0-9.]/g, '')),
-                payer: row.name || row.customer || 'Unknown',
-                phone: row.phone || 'N/A',
-                status: row.payment || row.status || 'success',
-                txn_id: row.txn_id || row.id || row.payment_id || '',
-                utr: row.utr || row.txn_id || row.id || row.payment_id || '',
-                date: row.date || '',
-                time: row.time || '',
-                source: row.source || 'razorpay'
-            }))
+        const candidates = rows.map(row => row?.data && typeof row.data === 'object' ? { ...row, ...row.data } : row)
+            .filter(row => ['success', 'captured', 'paid', 'completed'].includes(String(row?.payment || row?.status || row?.payment_status || row?.paymentStatus || '').toLowerCase()))
+            .map(row => {
+                const timestamp = row.created_at || row.createdAt || row.created || '';
+                const paymentId = row.txn_id || row.transaction_id || row.id || row.payment_id || row.paymentId || '';
+                const amountValue = row.money ?? row.amount ?? row.amount_paid ?? row.amountInRupees ?? '';
+                return {
+                    amount: Number.parseFloat(String(amountValue).replace(/[^0-9.]/g, '')),
+                    payer: row.name || row.customer || 'Unknown',
+                    phone: row.phone || 'N/A',
+                    status: row.payment || row.status || row.payment_status || row.paymentStatus || 'success',
+                    txn_id: paymentId,
+                    utr: row.utr || row.payment_id || row.paymentId || paymentId,
+                    date: row.date || timestamp,
+                    time: row.time || timestamp,
+                    source: row.source || 'razorpay'
+                };
+            })
             .filter(txn => txn.txn_id && matchScreenshotToVerifiedPayment(screenshotDetails, txn) === null);
 
         if (candidates.length === 0) {
@@ -3383,11 +3410,39 @@ bot.on('photo', async (ctx) => {
             return ctx.reply(`⚠️ Credit already credited. This payment was already credited to ${account}; it will not be credited again.`);
         }
 
+        console.log('Payment screenshot OCR fields:', {
+            paymentId: paymentDetails.paymentId,
+            date: paymentDetails.date,
+            time: paymentDetails.time,
+            amount: paymentDetails.amount
+        });
         await ctx.reply('Searching the latest five transactions in the Razorpay verification API and matching the receipt...');
         const lookup = await findPaymentByReceiptFields(paymentDetails);
+        if (lookup.verified) {
+            await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
+            return creditMatchedPayment(ctx, userId, lookup, paymentDetails, paymentDetails.paymentId || '');
+        }
+
+        // If the latest-five feed omitted the payment, verify the OCR'd payment ID directly.
+        // Still require the same 3-of-4 receipt match before adding any credit.
+        let directFailure = '';
+        if (paymentDetails.paymentId) {
+            const directLookup = await verifyUtrViaRazorpay(paymentDetails.paymentId);
+            if (directLookup.verified) {
+                const mismatch = matchScreenshotToVerifiedPayment(paymentDetails, directLookup.transaction);
+                if (!mismatch) {
+                    await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
+                    return creditMatchedPayment(ctx, userId, directLookup, paymentDetails, paymentDetails.paymentId);
+                }
+                console.log('Direct payment lookup field mismatch:', mismatch);
+                await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
+                return ctx.reply(`⚠️ Payment not credited. Latest-five search: ${lookup.message} Direct payment check: ${mismatch}`);
+            }
+            directFailure = directLookup.message;
+            console.log('Direct payment lookup failed:', directLookup.message);
+        }
         await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
-        if (!lookup.verified) return ctx.reply(`⚠️ Payment not credited. ${lookup.message}`);
-        return creditMatchedPayment(ctx, userId, lookup, paymentDetails, paymentDetails.paymentId || '');
+        return ctx.reply(`⚠️ Payment not credited. ${lookup.message}${directFailure ? ` Direct payment check: ${directFailure}` : ''}`);
 
     } catch (error) {
         console.error('Photo handler error:', error);
