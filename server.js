@@ -2525,6 +2525,28 @@ function extractPaymentDetailsFromText(text) {
     };
 }
 
+function normalizePaymentId(value) {
+    return String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function paymentIdsMatch(left, right) {
+    const a = normalizePaymentId(left);
+    const b = normalizePaymentId(right);
+    if (!a || !b || !a.startsWith('pay') || !b.startsWith('pay')) return false;
+    if (a === b) return true;
+    if (Math.abs(a.length - b.length) > 2) return false;
+    // Permit up to two OCR character errors, but only for a unique payment in the API's recent list.
+    let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+    for (let i = 1; i <= a.length; i++) {
+        const current = [i];
+        for (let j = 1; j <= b.length; j++) {
+            current[j] = Math.min(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        }
+        previous = current;
+    }
+    return previous[b.length] <= 2;
+}
+
 function matchScreenshotToVerifiedPayment(screenshot, transaction) {
     const verifiedDate = normalizePaymentDate(transaction?.date);
     const verifiedTime = normalizePaymentTime(transaction?.time);
@@ -2534,11 +2556,10 @@ function matchScreenshotToVerifiedPayment(screenshot, transaction) {
     const verifiedAmount = Number(transaction?.amount);
 
     if (!verifiedDate) return 'The verification API did not return a readable payment date. No credits were added.';
-    const normId = value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-    const verifiedIds = [transaction?.txn_id, transaction?.utr].map(normId).filter(Boolean);
-    const screenshotId = normId(screenshot?.paymentId);
+    const verifiedIds = [transaction?.txn_id, transaction?.utr].filter(Boolean);
+    const screenshotId = screenshot?.paymentId;
     const matches = {
-        paymentId: Boolean(screenshotId && verifiedIds.includes(screenshotId)),
+        paymentId: verifiedIds.some(id => paymentIdsMatch(screenshotId, id)),
         date: Boolean(screenshotDate && screenshotDate === verifiedDate),
         time: Boolean(screenshotTime && verifiedTime && screenshotTime === verifiedTime),
         amount: Boolean(Number.isFinite(screenshotAmount) && Number.isFinite(verifiedAmount) &&
@@ -2626,15 +2647,15 @@ async function verifyUtrViaRazorpay(utr) {
 
 async function findPreviouslyCreditedPayment(screenshotDetails) {
     const users = await getUsers();
-    const screenshotId = String(screenshotDetails?.paymentId || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const screenshotId = screenshotDetails?.paymentId;
     const screenshotDate = screenshotDetails?.date;
     const screenshotTime = screenshotDetails?.time;
     const screenshotAmount = Number(screenshotDetails?.amount);
     for (const [userId, user] of Object.entries(users)) {
         for (const txn of user.transactions || []) {
             if (txn.type !== 'credit') continue;
-            const savedIds = [txn.txn_id, txn.payment_id].map(value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, ''));
-            if (screenshotId && savedIds.includes(screenshotId)) return { userId, transaction: txn };
+            const savedIds = [txn.txn_id, txn.payment_id].filter(Boolean);
+            if (screenshotId && savedIds.some(savedId => paymentIdsMatch(screenshotId, savedId))) return { userId, transaction: txn };
             const receiptMatches = screenshotDate && screenshotTime && Number.isFinite(screenshotAmount) &&
                 normalizePaymentDate(txn.payment_date) === screenshotDate &&
                 normalizePaymentTime(txn.payment_time) === screenshotTime &&
