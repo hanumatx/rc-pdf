@@ -2495,16 +2495,17 @@ function extractPaymentDetailsFromText(text) {
         String(text).match(/\bpay[-.\s:]+([a-zA-Z0-9]{10,24})\b/i);
     let paymentId = paymentIdMatch ? (paymentIdMatch[1].startsWith('pay_') ? paymentIdMatch[1] : `pay_${paymentIdMatch[1]}`) : null;
 
+    // OCR often reads zero as O on receipts. Normalize O only when attached to a digit.
+    const amountText = String(text).replace(/([0-9])[Oo]|[Oo]([0-9])/g, (_match, before, after) => before ? `${before}0` : `0${after}`);
     // Prefer a labeled or currency-marked amount; use a unique supported plan amount only as an OCR fallback.
-    const amountMatches = [...String(text).matchAll(/\b(?:amount\s*(?:paid|received)?|paid|total)\b\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.\d{1,2})?)/ig)];
+    const amountMatches = [...amountText.matchAll(/\b(?:amount\s*(?:paid|received)?|paid|total)\b\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/ig)];
     let foundAmounts = amountMatches.map(m => Number(m[1].replace(/,/g, ''))).filter(Number.isFinite);
     if (foundAmounts.length === 0) {
-        // Some receipts show only a currency-marked amount without a label.
-        foundAmounts = [...String(text).matchAll(/(?:₹|\bINR\b|\bRs\.?\s*)\s*([0-9][0-9,]*(?:\.\d{1,2})?)/ig)]
+        foundAmounts = [...amountText.matchAll(/(?:₹|\bINR\b|\bRs\.?\s*)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/ig)]
             .map(m => Number(m[1].replace(/,/g, ''))).filter(Number.isFinite);
     }
     if (foundAmounts.length === 0) {
-        foundAmounts = [...String(text).matchAll(/\b(20|40|100|200)(?:\.00)?\b/g)]
+        foundAmounts = [...amountText.matchAll(/\b(20|40|100|200)(?:\.00)?\b/g)]
             .map(m => Number(m[1]));
     }
     const amounts = [...new Set(foundAmounts)];
