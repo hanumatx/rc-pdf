@@ -203,7 +203,7 @@ async function updateUser(userId, data) {
     await saveUsers(users);
 }
 
-async function addCredit(userId, txnId, amount, planKey, verifiedPayment = null) {
+async function addCredit(userId, txnId, amount, planKey) {
     const user = await getUser(userId);
     const plan = PLANS[planKey];
 
@@ -242,9 +242,6 @@ async function addCredit(userId, txnId, amount, planKey, verifiedPayment = null)
         credits_added: creditsToAdd,
         plan: planKey || 'custom',
         date: new Date().toISOString(),
-        payment_date: verifiedPayment?.date || null,
-        payment_time: verifiedPayment?.time || null,
-        payment_id: verifiedPayment?.utr || txnId || null,
         type: 'credit'
     });
     delete user.selectedPlan;
@@ -2439,154 +2436,90 @@ async function uploadToTempfile(pdfBytes, filename) {
     }
 }
 
-// ============ SCREENSHOT OCR: PAYMENT ID + AMOUNT + DATE + TIME ============
-function normalizePaymentDate(value) {
-    if (!value) return null;
-    const s = String(value).trim();
-    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)) {
-        const timestamp = new Date(s);
-        if (!Number.isNaN(timestamp.getTime())) {
-            const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(timestamp);
-            const fields = Object.fromEntries(parts.map(part => [part.type, part.value]));
-            return `${fields.year}-${fields.month}-${fields.day}`;
-        }
-    }
-    let m = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
-    if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
-    m = s.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-    if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; // India format: DD/MM/YYYY
-    m = s.match(/^(\d{1,2})[-\s]([A-Za-z]{3,9})[-,\s]+(\d{4})$/);
-    if (m) {
-        const months = { jan:'01', january:'01', feb:'02', february:'02', mar:'03', march:'03', apr:'04', april:'04', may:'05', jun:'06', june:'06', jul:'07', july:'07', aug:'08', august:'08', sep:'09', sept:'09', september:'09', oct:'10', october:'10', nov:'11', november:'11', dec:'12', december:'12' };
-        const month = months[m[2].toLowerCase()];
-        if (month) return `${m[3]}-${month}-${m[1].padStart(2, '0')}`;
-    }
-    m = s.match(/^([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})$/);
-    if (m) {
-        const months = { jan:'01', january:'01', feb:'02', february:'02', mar:'03', march:'03', apr:'04', april:'04', may:'05', jun:'06', june:'06', jul:'07', july:'07', aug:'08', august:'08', sep:'09', sept:'09', september:'09', oct:'10', october:'10', nov:'11', november:'11', dec:'12', december:'12' };
-        const month = months[m[1].toLowerCase()];
-        if (month) return `${m[3]}-${month}-${m[2].padStart(2, '0')}`;
-    }
-    return null;
-}
-
-function normalizePaymentTime(value) {
-    if (!value) return null;
-    const raw = String(value).trim();
-    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw)) {
-        const timestamp = new Date(raw);
-        if (!Number.isNaN(timestamp.getTime())) {
-            return new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(timestamp);
-        }
-    }
-    const m = raw.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?(?:\s*(?:IST|UTC))?$/i);
-    if (!m) return null;
-    let hour = Number(m[1]);
-    const minute = Number(m[2]);
-    const suffix = (m[3] || '').toUpperCase();
-    if (minute > 59 || hour > 23 || (suffix && (hour < 1 || hour > 12))) return null;
-    if (suffix === 'PM' && hour < 12) hour += 12;
-    if (suffix === 'AM' && hour === 12) hour = 0;
-    return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-}
-
-function extractPaymentDetailsFromText(text) {
-    const paymentIdMatch = String(text).match(/\b(pay_[a-zA-Z0-9]{10,24})\b/i) ||
-        String(text).match(/\bpay[-.\s:]+([a-zA-Z0-9]{10,24})\b/i);
-    let paymentId = paymentIdMatch ? (paymentIdMatch[1].startsWith('pay_') ? paymentIdMatch[1] : `pay_${paymentIdMatch[1]}`) : null;
-
-    // OCR often reads zero as O on receipts. Normalize O only when attached to a digit.
-    const amountText = String(text).replace(/([0-9])[Oo]|[Oo]([0-9])/g, (_match, before, after) => before ? `${before}0` : `0${after}`);
-    // Prefer a labeled or currency-marked amount; use a unique supported plan amount only as an OCR fallback.
-    const amountMatches = [...amountText.matchAll(/\b(?:amount\s*(?:paid|received)?|paid|total)\b\s*[:\-]?\s*(?:₹|rs\.?|inr)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/ig)];
-    let foundAmounts = amountMatches.map(m => Number(m[1].replace(/,/g, ''))).filter(Number.isFinite);
-    if (foundAmounts.length === 0) {
-        foundAmounts = [...amountText.matchAll(/(?:₹|\bINR\b|\bRs\.?\s*)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)/ig)]
-            .map(m => Number(m[1].replace(/,/g, ''))).filter(Number.isFinite);
-    }
-    if (foundAmounts.length === 0) {
-        foundAmounts = [...amountText.matchAll(/\b(20|40|100|200)(?:\.00)?\b/g)]
-            .map(m => Number(m[1]));
-    }
-    const amounts = [...new Set(foundAmounts)];
-    const amount = amounts.length === 1 ? amounts[0] : null;
-
-    const dateMatches = [...String(text).matchAll(/\b(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4}|\d{1,2}[-\s][A-Za-z]{3,9}[-,\s]+\d{4})\b/g)];
-    const dates = [...new Set(dateMatches.map(m => normalizePaymentDate(m[0])).filter(Boolean))];
-    const timeMatches = [...String(text).matchAll(/\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\s*(?:AM|PM)?\b/ig)];
-    const times = [...new Set(timeMatches.map(m => normalizePaymentTime(m[0])).filter(Boolean))];
-
-    return {
-        paymentId,
-        amount,
-        date: dates.length === 1 ? dates[0] : null,
-        time: times.length === 1 ? times[0] : null,
-        rawText: String(text)
-    };
-}
-
-function normalizePaymentId(value) {
-    return String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-}
-
-function paymentIdsMatch(left, right) {
-    const a = normalizePaymentId(left);
-    const b = normalizePaymentId(right);
-    if (!a || !b || !a.startsWith('pay') || !b.startsWith('pay')) return false;
-    if (a === b) return true;
-    if (Math.abs(a.length - b.length) > 2) return false;
-    // Permit up to two OCR character errors, but only for a unique payment in the API's recent list.
-    let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
-    for (let i = 1; i <= a.length; i++) {
-        const current = [i];
-        for (let j = 1; j <= b.length; j++) {
-            current[j] = Math.min(current[j - 1] + 1, previous[j] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-        }
-        previous = current;
-    }
-    return previous[b.length] <= 2;
-}
-
-function matchScreenshotToVerifiedPayment(screenshot, transaction) {
-    const verifiedDate = normalizePaymentDate(transaction?.date);
-    const verifiedTime = normalizePaymentTime(transaction?.time);
-    const screenshotDate = screenshot?.date;
-    const screenshotTime = screenshot?.time;
-    const screenshotAmount = Number(screenshot?.amount);
-    const verifiedAmount = Number(transaction?.amount);
-
-    if (!verifiedDate) return 'The verification API did not return a readable payment date. No credits were added.';
-    const verifiedIds = [transaction?.txn_id, transaction?.utr].filter(Boolean);
-    const screenshotId = screenshot?.paymentId;
-    const matches = {
-        paymentId: verifiedIds.some(id => paymentIdsMatch(screenshotId, id)),
-        date: Boolean(screenshotDate && screenshotDate === verifiedDate),
-        time: Boolean(screenshotTime && verifiedTime && screenshotTime === verifiedTime),
-        amount: Boolean(Number.isFinite(screenshotAmount) && Number.isFinite(verifiedAmount) &&
-            Math.round(screenshotAmount * 100) === Math.round(verifiedAmount * 100))
-    };
-    const matchedFields = Object.entries(matches).filter(([, matched]) => matched).map(([field]) => field);
-    if (matchedFields.length < 3) {
-        const missing = Object.entries(matches).filter(([, matched]) => !matched).map(([field]) => field).join(', ');
-        return `Only ${matchedFields.length} of 4 payment details matched. At least 3 must match. Mismatch or unreadable: ${missing}.`;
-    }
-    return null;
-}
-
+// ============ EXTRACT PAYMENT DETAILS FROM IMAGE (OCR) ============
 async function extractPaymentDetailsFromImage(imageBuffer) {
     try {
         console.log('🔍 Running OCR on screenshot...');
-        const result = await Tesseract.recognize(imageBuffer, 'eng', {
-            logger: m => {
-                if (m.status === 'recognizing text') console.log(`⏳ OCR Progress: ${Math.round(m.progress * 100)}%`);
+
+        const result = await Tesseract.recognize(
+            imageBuffer,
+            'eng',
+            {
+                logger: m => {
+                    if (m.status === 'recognizing text') {
+                        console.log(`⏳ OCR Progress: ${Math.round(m.progress * 100)}%`);
+                    }
+                }
             }
-        });
+        );
+
         const text = result.data?.text || '';
         console.log(`📝 OCR Extracted Text:\n${text}`);
-        return extractPaymentDetailsFromText(text);
+
+        let paymentId = null;
+
+        const razorpayPatterns = [
+            /\b(pay_[a-zA-Z0-9]{10,24})\b/i,
+            /\b(pay-[a-zA-Z0-9]{10,24})\b/i,
+            /\b(pay\.[a-zA-Z0-9]{10,24})\b/i,
+            /\bpay[_\s.:-]+([a-zA-Z0-9]{10,24})\b/i,
+            /(?:Payment\s*ID|Razorpay(?:\s*Payment)?\s*ID|Txn\s*ID|Transaction\s*ID)\s*[:.\s-]*([pP][aA][yY][_\-\.\s:]?[a-zA-Z0-9]{10,24})/i,
+            /(?:Payment\s*ID|Razorpay)\s*[:.\s-]*([a-zA-Z0-9]{12,22})/i
+        ];
+
+        for (const pattern of razorpayPatterns) {
+            const match = text.match(pattern);
+            if (match) {
+                let id = match[1] || match[0];
+                id = id.trim();
+                if (/^pay/i.test(id)) {
+                    id = id.replace(/^pay[_\-\.\s:]*/i, 'pay_');
+                } else if (id.length >= 12) {
+                    id = 'pay_' + id;
+                }
+                paymentId = id;
+                console.log(`✅ Found Razorpay UTR: ${paymentId}`);
+                break;
+            }
+        }
+
+        let extractedAmount = null;
+        const planAmounts = [200, 100, 40, 20];
+        for (const pa of planAmounts) {
+            const regex = new RegExp(`(?:₹|Rs\\.?|INR|Amount|Paid)?\\s*${pa}(?:\\.00)?\\b`, 'i');
+            if (regex.test(text)) {
+                extractedAmount = pa;
+                console.log(`✅ Detected Plan Amount from OCR: ₹${extractedAmount}`);
+                break;
+            }
+        }
+
+        if (!extractedAmount) {
+            const amountPatterns = [
+                /(?:Amount\s*Paid|Amount|Paid|Total|INR|₹|Rs\.?)\s*[:.\s-]*₹?\s*([0-9]+(?:\.[0-9]{1,2})?)/i,
+                /(?:₹|Rs\.?)\s*([0-9]+)/i
+            ];
+            for (const pattern of amountPatterns) {
+                const match = text.match(pattern);
+                if (match) {
+                    const amt = parseFloat(match[1]);
+                    if (amt >= 20) {
+                        extractedAmount = amt;
+                        console.log(`✅ Detected Amount: ₹${extractedAmount}`);
+                        break;
+                    }
+                }
+            }
+        }
+
+        return {
+            paymentId: paymentId,
+            amount: extractedAmount,
+            rawText: text
+        };
     } catch (error) {
         console.error('OCR Error:', error.message);
-        return { paymentId: null, amount: null, date: null, time: null, rawText: '' };
+        return { paymentId: null, amount: null, rawText: '' };
     }
 }
 
@@ -2608,9 +2541,7 @@ async function verifyUtrViaRazorpay(utr) {
         const data = response.data;
 
         if (!data || data.found !== true || !Array.isArray(data.results) || data.results.length === 0) {
-            const detail = data?.message || data?.error || data?.detail || 'No matching payment returned by the API.';
-            console.warn('Razorpay payment ID lookup returned no match:', { id: cleanId, found: data?.found, detail });
-            return { verified: false, message: `Payment ID lookup returned no match: ${detail}` };
+            return { verified: false, message: 'UTR not found on Razorpay. Please check and try again.' };
         }
 
         const result = data.results[0];
@@ -2620,7 +2551,7 @@ async function verifyUtrViaRazorpay(utr) {
             return { verified: false, message: `Payment status is "${result.payment}". Only successful payments can be credited.` };
         }
 
-        const amount = Number.parseFloat(String(result.money ?? result.amount ?? result.amount_paid ?? '0').replace(/[^0-9.]/g, ''));
+        const amount = parseFloat(result.money || '0');
         if (!amount || amount < 20) {
             return { verified: false, message: `Amount ₹${amount} is less than minimum ₹20.` };
         }
@@ -2632,10 +2563,9 @@ async function verifyUtrViaRazorpay(utr) {
                 payer: result.name || result.customer || 'Unknown',
                 phone: result.phone || 'N/A',
                 status: result.payment,
-                txn_id: result.txn_id || result.transaction_id || result.id || result.payment_id || cleanId,
-                utr: result.utr || result.payment_id || result.paymentId || cleanId,
-                date: result.date || result.created_at || result.createdAt || '',
-                time: result.time || result.created_at || result.createdAt || '',
+                txn_id: result.txn_id || cleanId,
+                utr: result.utr || cleanId,
+                date: `${result.date || ''} ${result.time || ''}`.trim(),
                 source: result.source || 'razorpay'
             }
         };
@@ -2645,132 +2575,11 @@ async function verifyUtrViaRazorpay(utr) {
     }
 }
 
-async function findPreviouslyCreditedPayment(screenshotDetails) {
-    const users = await getUsers();
-    const screenshotId = screenshotDetails?.paymentId;
-    const screenshotDate = screenshotDetails?.date;
-    const screenshotTime = screenshotDetails?.time;
-    const screenshotAmount = Number(screenshotDetails?.amount);
-    for (const [userId, user] of Object.entries(users)) {
-        for (const txn of user.transactions || []) {
-            if (txn.type !== 'credit') continue;
-            const savedIds = [txn.txn_id, txn.payment_id].filter(Boolean);
-            if (screenshotId && savedIds.some(savedId => paymentIdsMatch(screenshotId, savedId))) return { userId, transaction: txn };
-            const receiptMatches = screenshotDate && screenshotTime && Number.isFinite(screenshotAmount) &&
-                normalizePaymentDate(txn.payment_date) === screenshotDate &&
-                normalizePaymentTime(txn.payment_time) === screenshotTime &&
-                Math.round(Number(txn.amount) * 100) === Math.round(screenshotAmount * 100);
-            if (receiptMatches) return { userId, transaction: txn };
-        }
-    }
-    return null;
-}
-
-async function findPaymentByReceiptFields(screenshotDetails) {
-    try {
-        // The ID-less endpoint is used only to locate a successful payment by receipt fields.
-        const response = await axios.get('https://utrx.vercel.app/api/razorpay', { timeout: 15000 });
-        const payload = response.data;
-        const nestedRows = payload?.results || payload?.data?.results || payload?.payments || payload?.data?.payments;
-        let rows = Array.isArray(payload) ? payload :
-            (Array.isArray(payload?.data) ? payload.data :
-                (Array.isArray(nestedRows) ? nestedRows :
-                    (payload && (payload.payment || payload.status || payload.money || payload.amount) ? [payload] :
-                        (payload?.data && (payload.data.payment || payload.data.status || payload.data.money || payload.data.amount) ? [payload.data] : []))));
-        if (!Array.isArray(rows) && rows && typeof rows === 'object') rows = [rows];
-        if (!Array.isArray(rows) || rows.length === 0) {
-            return { verified: false, message: 'The ID-less verification endpoint did not return a payment list to search.' };
-        }
-        rows = rows.slice(0, 5); // The endpoint's newest five transactions only.
-
-        const checkedRows = rows.map(row => row?.data && typeof row.data === 'object' ? { ...row, ...row.data } : row)
-            .filter(row => ['success', 'captured', 'paid', 'completed'].includes(String(row?.payment || row?.status || row?.payment_status || row?.paymentStatus || '').toLowerCase()))
-            .map(row => {
-                const timestamp = row.created_at || row.createdAt || row.created || '';
-                const paymentId = row.txn_id || row.transaction_id || row.id || row.payment_id || row.paymentId || '';
-                const amountValue = row.money ?? row.amount ?? row.amount_paid ?? row.amountInRupees ?? '';
-                const txn = {
-                    amount: Number.parseFloat(String(amountValue).replace(/[^0-9.]/g, '')),
-                    payer: row.name || row.customer || 'Unknown',
-                    phone: row.phone || 'N/A',
-                    status: row.payment || row.status || row.payment_status || row.paymentStatus || 'success',
-                    txn_id: paymentId,
-                    utr: row.utr || row.payment_id || row.paymentId || paymentId,
-                    date: row.date || timestamp,
-                    time: row.time || timestamp,
-                    source: row.source || 'razorpay'
-                };
-                return { txn, mismatch: matchScreenshotToVerifiedPayment(screenshotDetails, txn) };
-            });
-        const candidates = checkedRows.filter(item => item.txn.txn_id && !item.mismatch).map(item => item.txn);
-
-        if (candidates.length === 0) {
-            const closest = checkedRows
-                .filter(item => item.txn.txn_id)
-                .sort((a, b) => {
-                    const count = message => Number(message?.match(/Only (\d) of 4/)?.[1] || (message ? 0 : 4));
-                    return count(b.mismatch) - count(a.mismatch);
-                })[0];
-            const ocrSummary = `OCR read date=${screenshotDetails?.date || 'unreadable'}, time=${screenshotDetails?.time || 'unreadable'}, amount=${Number.isFinite(Number(screenshotDetails?.amount)) ? screenshotDetails.amount : 'unreadable'}, payment ID=${screenshotDetails?.paymentId ? 'detected' : 'unreadable'}`;
-            const mismatch = closest?.mismatch || 'No successful transaction with a payment ID was returned.';
-            return { verified: false, message: `No successful payment in the latest five matched. ${ocrSummary}. Closest API record: ${mismatch}` };
-        }
-        if (candidates.length > 1) {
-            return { verified: false, message: 'More than one payment matched those receipt fields, so no payment was credited. Please use a receipt with a readable payment ID.' };
-        }
-        return { verified: true, transaction: candidates[0] };
-    } catch (error) {
-        const status = error.response?.status;
-        const apiDetail = error.response?.data?.message || error.response?.data?.error || error.response?.data?.detail;
-        const detail = [status ? `HTTP ${status}` : '', error.code || '', apiDetail || error.message || 'request failed'].filter(Boolean).join(' · ');
-        console.error('ID-less Razorpay lookup error:', detail);
-        return { verified: false, message: `The ID-less verification endpoint failed (${detail}). No credits were added.` };
-    }
-}
-
 function planKeyFromAmount(amount) {
-    const rupees = Number(amount);
-    const exactPlan = Object.entries(PLANS).find(([, plan]) => Number(plan.amount) === rupees);
-    return exactPlan ? exactPlan[0] : null;
-}
-
-async function creditMatchedPayment(ctx, userId, verifyRes, screenshotDetails, lookupPaymentId) {
-    const mismatch = matchScreenshotToVerifiedPayment(screenshotDetails, verifyRes.transaction);
-    if (mismatch) {
-        return ctx.reply(`⚠️ Payment not credited.\n\n${mismatch}\n\nPlease send the original Razorpay receipt screenshot with the payment ID, date, time, and amount visible.`);
-    }
-
-    const verifiedTxnId = verifyRes.transaction.txn_id || verifyRes.transaction.utr || lookupPaymentId;
-    const users = await getUsers();
-    let usedByUser = null;
-    for (const [uid, userData] of Object.entries(users)) {
-        if (userData.transactions?.some(t => t.txn_id && String(t.txn_id).toLowerCase() === String(verifiedTxnId).toLowerCase())) {
-            usedByUser = uid;
-            break;
-        }
-    }
-    if (usedByUser) {
-        const sameUser = String(usedByUser) === String(userId);
-        const currentUser = await getUser(userId);
-        return ctx.reply(sameUser
-            ? `⚠️ Credit already credited. This payment was already credited to your account.\nUTR: ${verifiedTxnId}\nBalance: ${currentUser.credits || 0} credits.`
-            : `⚠️ This payment has already been claimed by another account.\nUTR: ${verifiedTxnId}`);
-    }
-
-    const amount = Number(verifyRes.transaction.amount);
-    const planKey = planKeyFromAmount(amount);
-    if (!planKey) return ctx.reply(`⚠️ Payment verified, but ₹${amount} does not exactly match an available plan (₹20, ₹40, ₹100, or ₹200). No credits were added.`);
-    const plan = PLANS[planKey];
-    const creditResult = await addCredit(userId, verifiedTxnId, amount, planKey, verifyRes.transaction);
-    if (!creditResult.success) return ctx.reply(`⚠️ ${creditResult.message}\nUTR: ${verifiedTxnId}`);
-
-    await ctx.reply(`✅ Payment verified and credited!\n\nPayment ID: ${verifiedTxnId}\nAmount: ₹${amount}\nPayment date: ${verifyRes.transaction.date}\nPayment time: ${verifyRes.transaction.time}\nMatched fields: 3 or more of 4\nCredits added: +${plan.credits}\nNew balance: ${creditResult.user.credits} credits.`);
-    if (ADMIN_ID && String(userId) !== String(ADMIN_ID)) {
-        try {
-            await ctx.telegram.sendMessage(ADMIN_ID,
-                `New payment auto-credited\nUser ID: ${userId}\nPayment ID: ${verifiedTxnId}\nAmount: ₹${amount}\nDate: ${verifyRes.transaction.date}\nTime: ${verifyRes.transaction.time}\nCredits: +${plan.credits}`);
-        } catch (error) { console.error('Admin notify error:', error.message); }
-    }
+    if (amount >= 200) return '4';
+    if (amount >= 100) return '3';
+    if (amount >= 40)  return '2';
+    return '1';
 }
 
 // ============ TELEGRAM BOT COMMANDS ============
@@ -3443,46 +3252,174 @@ bot.on('photo', async (ctx) => {
         const imageBuffer = Buffer.from(response.data);
 
         const paymentDetails = await extractPaymentDetailsFromImage(imageBuffer);
-        const previouslyCredited = await findPreviouslyCreditedPayment(paymentDetails);
-        if (previouslyCredited) {
-            await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
-            const account = String(previouslyCredited.userId) === String(userId) ? 'your account' : 'another account';
-            return ctx.reply(`⚠️ Credit already credited. This payment was already credited to ${account}; it will not be credited again.`);
-        }
+        const paymentId = paymentDetails.paymentId;
 
-        console.log('Payment screenshot OCR fields:', {
-            paymentId: paymentDetails.paymentId,
-            date: paymentDetails.date,
-            time: paymentDetails.time,
-            amount: paymentDetails.amount
-        });
-        await ctx.reply('Searching the latest five transactions in the Razorpay verification API and matching the receipt...');
-        const lookup = await findPaymentByReceiptFields(paymentDetails);
-        if (lookup.verified) {
+        if (!paymentId) {
             await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
-            return creditMatchedPayment(ctx, userId, lookup, paymentDetails, paymentDetails.paymentId || '');
-        }
+            setAwaitingUtr(userId);
 
-        // If the latest-five feed omitted the payment, verify the OCR'd payment ID directly.
-        // Still require the same 3-of-4 receipt match before adding any credit.
-        let directFailure = '';
-        if (paymentDetails.paymentId) {
-            const directLookup = await verifyUtrViaRazorpay(paymentDetails.paymentId);
-            if (directLookup.verified) {
-                const mismatch = matchScreenshotToVerifiedPayment(paymentDetails, directLookup.transaction);
-                if (!mismatch) {
-                    await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
-                    return creditMatchedPayment(ctx, userId, directLookup, paymentDetails, paymentDetails.paymentId);
-                }
-                console.log('Direct payment lookup field mismatch:', mismatch);
-                await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
-                return ctx.reply(`⚠️ Payment not credited. Latest-five search: ${lookup.message} Direct payment check: ${mismatch}`);
+            await ctx.reply(
+`❌ Screenshot se UTR detect nahi ho paya
+
+💡 Koi baat nahi! Aap manually UTR bhej sakte ho:
+
+📌 UTR must start with "pay_"
+📌 Example:
+pay_TjXhaK7K3ypnpl
+
+👇 Ab bas apna UTR yahan type karke bhejo:
+
+Example:
+pay_TjXhaK7K3ypnpl
+
+⏱️ 5 minute ke andar bhejo.
+❌ Cancel: /cancel`
+            );
+
+            if (ADMIN_ID && String(userId) !== ADMIN_ID) {
+                try {
+                    await ctx.telegram.sendPhoto(
+                        ADMIN_ID,
+                        photo.file_id,
+                        { caption: `⚠️ OCR failed — user se UTR maanga\n👤 User: \`${userId}\` (@${ctx.from.username || ctx.from.first_name})\n\nManually credit:\n/addcredit ${userId} 1` }
+                    );
+                } catch (e) { console.error('Admin forward error:', e.message); }
             }
-            directFailure = directLookup.message;
-            console.log('Direct payment lookup failed:', directLookup.message);
+            return;
         }
+
+        await ctx.reply(
+            `🔍 Verifying UTR with Razorpay...\n📋 UTR: ${paymentId}`
+        );
+
+        const verifyRes = await verifyUtrViaRazorpay(paymentId);
+
+        if (!verifyRes.verified) {
+            await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
+            setAwaitingUtr(userId);
+
+            await ctx.reply(
+`❌ Screenshot se mila UTR verify nahi hua
+
+📋 Detected: ${paymentId}
+❌ Reason: ${verifyRes.message}
+
+💡 Manually UTR bhejo:
+
+📌 UTR must start with "pay_"
+📌 Example:
+pay_TjXhaK7K3ypnpl
+
+👇 Apna sahi UTR type karke bhejo:
+
+⏱️ 5 minute ke andar bhejo.
+❌ Cancel: /cancel`
+            );
+
+            if (ADMIN_ID && String(userId) !== ADMIN_ID) {
+                try {
+                    await ctx.telegram.sendPhoto(
+                        ADMIN_ID,
+                        photo.file_id,
+                        { caption: `⚠️ UTR verify failed\n👤 User: \`${userId}\` (@${ctx.from.username || ctx.from.first_name})\n📋 Detected: \`${paymentId}\`\n❌ ${verifyRes.message}\n\nManually credit:\n/addcredit ${userId} 1` }
+                    );
+                } catch (e) { console.error('Admin forward error:', e.message); }
+            }
+            return;
+        }
+
+        const verifiedTxnId = verifyRes.transaction.txn_id || paymentId;
+        const users = await getUsers();
+        let alreadyUsed = false;
+        let usedByUser = null;
+
+        for (const [uid, userData] of Object.entries(users)) {
+            const existingTxn = userData.transactions?.find(t =>
+                t.txn_id && String(t.txn_id).toLowerCase() === String(verifiedTxnId).toLowerCase()
+            );
+            if (existingTxn) { alreadyUsed = true; usedByUser = uid; break; }
+        }
+
+        if (alreadyUsed) {
+            await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
+            const u = await getUser(userId);
+
+            if (String(usedByUser) === String(userId)) {
+                return ctx.reply(
+`⚠️ UTR Already Used!
+
+📋 UTR: ${verifiedTxnId}
+💳 Your Credits: ${u.credits || 0}
+
+❌ Ye UTR pehle hi aapke account mein credit ho chuki hai.
+Har UTR sirf ek baar credit hoti hai.
+
+💳 Need more credits?
+/plans - View plans`
+                );
+            } else {
+                return ctx.reply(
+`⚠️ UTR Already Claimed!
+
+📋 UTR: ${verifiedTxnId}
+
+❌ Ye UTR kisi aur user ne pehle hi use kar li hai.
+
+💳 Need credits?
+/plans - View plans`
+                );
+            }
+        }
+
+        const verifiedAmount = verifyRes.transaction.amount;
+        const planKey = planKeyFromAmount(verifiedAmount);
+        const plan = PLANS[planKey];
+
+        const creditResult = await addCredit(userId, verifiedTxnId, verifiedAmount, planKey);
         await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
-        return ctx.reply(`⚠️ Payment not credited. ${lookup.message}${directFailure ? ` Direct payment check: ${directFailure}` : ''}`);
+
+        if (!creditResult.success) {
+            return ctx.reply(`⚠️ ${creditResult.message}\n📋 UTR: ${verifiedTxnId}`);
+        }
+
+        const updatedUser = creditResult.user;
+
+        await ctx.reply(
+`✅ UTR Verified & Credits Added!
+
+🎉 UTR: ${verifiedTxnId}
+💰 Amount: ₹${verifiedAmount}
+👤 Payer: ${verifyRes.transaction.payer}
+📊 Status: ${verifyRes.transaction.status}
+🎯 Plan: ${plan.label}
+🪙 Credits Added: +${plan.credits}
+💳 Total Balance: ${updatedUser.credits} Credits
+
+🚗 Generate your RC PDF now:
+/rc MH05EB5066`,
+            Markup.inlineKeyboard([
+                [Markup.button.callback('📄 Generate RC PDF', 'generate_rc')],
+                [Markup.button.callback('💰 Check Balance', 'check_balance')]
+            ])
+        );
+
+        if (ADMIN_ID && String(userId) !== ADMIN_ID) {
+            try {
+                await ctx.telegram.sendMessage(
+                    ADMIN_ID,
+`🔔 *New Payment Auto-Credited!*
+
+👤 User ID: \`${userId}\`
+👤 Name: ${ctx.from.first_name || 'User'} (@${ctx.from.username || 'none'})
+💳 UTR: \`${verifiedTxnId}\`
+💰 Amount: ₹${verifiedAmount}
+📊 Status: ${verifyRes.transaction.status}
+🪙 Credits: +${plan.credits}
+📊 Total Credits: ${updatedUser.credits}`,
+                    { parse_mode: 'Markdown' }
+                );
+            } catch (e) { console.error('Admin notify error:', e.message); }
+        }
 
     } catch (error) {
         console.error('Photo handler error:', error);
@@ -3492,16 +3429,289 @@ bot.on('photo', async (ctx) => {
         await ctx.reply(
 `❌ Error processing screenshot: ${error.message}
 
-Please send a clear original Razorpay receipt screenshot. No credits were added.`
+💡 Type your UTR manually:
+/claim pay_TjXhaK7K3ypnpl`
         );
     }
 });
 
-// ============ CLAIM COMMAND: SCREENSHOT REQUIRED ============
-bot.command('claim', async (ctx) => {
-    return ctx.reply('Please send the original Razorpay payment success screenshot. Credits are added only after its payment ID, date, time, and amount all match the verified payment record.');
+// ============ HANDLE TEXT — MANUAL UTR ============
+bot.on('text', async (ctx, next) => {
+    try {
+        const userId = ctx.from.id;
+        const text = (ctx.message.text || '').trim();
+
+        if (text.startsWith('/')) return next();
+        if (!isAwaitingUtr(userId)) return next();
+
+        const isRazorpayId = /^pay[_-]?[a-zA-Z0-9]{10,24}$/i.test(text);
+
+        if (!isRazorpayId) {
+            return ctx.reply(
+`❌ Ye valid UTR nahi lagta
+
+📌 UTR must start with "pay_"
+📌 Example:
+pay_TjXhaK7K3ypnpl
+
+👇 Dobara bhejo ya /cancel karke exit karo.`
+            );
+        }
+
+        let paymentId = text.replace(/^pay[_-]?/i, 'pay_');
+
+        clearAwaitingUtr(userId);
+
+        const processingMsg = await ctx.reply(
+            `🔍 Verifying UTR with Razorpay...\n📋 UTR: ${paymentId}`
+        );
+
+        const verifyRes = await verifyUtrViaRazorpay(paymentId);
+
+        if (!verifyRes.verified) {
+            await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
+            setAwaitingUtr(userId);
+            return ctx.reply(
+`❌ Verification Failed
+
+${verifyRes.message}
+
+📋 UTR: ${paymentId}
+
+💡 Tips:
+• UTR sahi hai? (must start with "pay_")
+• Payment successful thi?
+• Payment kam se kam ₹20 ka tha?
+
+👇 Dobara sahi UTR bhejo (5 min):
+Example: pay_TjXhaK7K3ypnpl`
+            );
+        }
+
+        const verifiedTxnId = verifyRes.transaction.txn_id || paymentId;
+        const users = await getUsers();
+        let alreadyUsed = false;
+        let usedByUser = null;
+
+        for (const [uid, userData] of Object.entries(users)) {
+            const existingTxn = userData.transactions?.find(t =>
+                t.txn_id && String(t.txn_id).toLowerCase() === String(verifiedTxnId).toLowerCase()
+            );
+            if (existingTxn) { alreadyUsed = true; usedByUser = uid; break; }
+        }
+
+        if (alreadyUsed) {
+            await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
+            const u = await getUser(userId);
+
+            if (String(usedByUser) === String(userId)) {
+                return ctx.reply(
+`⚠️ UTR Already Used!
+
+📋 UTR: ${verifiedTxnId}
+💳 Your Credits: ${u.credits || 0}
+
+❌ Ye UTR pehle hi aapke account mein credit ho chuki hai.`
+                );
+            } else {
+                return ctx.reply(
+`⚠️ UTR Already Claimed!
+
+📋 UTR: ${verifiedTxnId}
+
+❌ Ye UTR kisi aur user ne pehle hi use kar li hai.`
+                );
+            }
+        }
+
+        const verifiedAmount = verifyRes.transaction.amount;
+        const planKey = planKeyFromAmount(verifiedAmount);
+        const plan = PLANS[planKey];
+
+        const creditResult = await addCredit(userId, verifiedTxnId, verifiedAmount, planKey);
+        await ctx.deleteMessage(processingMsg.message_id).catch(() => {});
+
+        if (!creditResult.success) {
+            return ctx.reply(`⚠️ ${creditResult.message}\n📋 UTR: ${verifiedTxnId}`);
+        }
+
+        const updatedUser = creditResult.user;
+
+        await ctx.reply(
+`✅ UTR Verified & Credits Added!
+
+🎉 UTR: ${verifiedTxnId}
+💰 Amount: ₹${verifiedAmount}
+👤 Payer: ${verifyRes.transaction.payer}
+📊 Status: ${verifyRes.transaction.status}
+🎯 Plan: ${plan.label}
+🪙 Credits Added: +${plan.credits}
+💳 Total Balance: ${updatedUser.credits} Credits
+
+🚗 Generate your RC PDF now:
+/rc MH05EB5066`,
+            Markup.inlineKeyboard([
+                [Markup.button.callback('📄 Generate RC PDF', 'generate_rc')],
+                [Markup.button.callback('💰 Check Balance', 'check_balance')]
+            ])
+        );
+
+        if (ADMIN_ID && String(userId) !== ADMIN_ID) {
+            try {
+                await ctx.telegram.sendMessage(
+                    ADMIN_ID,
+`🔔 *Manual UTR Verified & Credited!*
+
+👤 User ID: \`${userId}\`
+👤 Name: ${ctx.from.first_name || 'User'} (@${ctx.from.username || 'none'})
+💳 UTR: \`${verifiedTxnId}\`
+💰 Amount: ₹${verifiedAmount}
+📊 Status: ${verifyRes.transaction.status}
+🪙 Credits: +${plan.credits}
+📊 Total Credits: ${updatedUser.credits}`,
+                    { parse_mode: 'Markdown' }
+                );
+            } catch (e) { console.error('Admin notify error:', e.message); }
+        }
+
+    } catch (error) {
+        console.error('Text handler error:', error);
+        try { await ctx.reply(`❌ Error: ${error.message}`); } catch (_) {}
+    }
 });
 
+// ============ CLAIM COMMAND ============
+bot.command('claim', async (ctx) => {
+    try {
+        const userId = ctx.from.id;
+        const parts = ctx.message.text.trim().split(/\s+/);
+
+        if (parts.length < 2) {
+            return ctx.reply(
+`💡 Usage: /claim <UTR>
+
+📌 UTR must start with "pay_"
+📌 Example:
+/claim pay_TjXhaK7K3ypnpl
+
+📌 UTR kahan milega?
+Razorpay Payment Successful screen par milega.
+
+💳 Plan choose karne ke liye:
+/plans`
+            );
+        }
+
+        let paymentId = parts[1].trim();
+
+        if (/^pay[_-]?[a-zA-Z0-9]{10,24}$/i.test(paymentId)) {
+            paymentId = paymentId.replace(/^pay[_-]?/i, 'pay_');
+        } else if (!/^pay_[a-zA-Z0-9]{10,24}$/i.test(paymentId)) {
+            return ctx.reply(
+`❌ Invalid UTR format!
+
+📌 UTR must start with "pay_" followed by letters/numbers
+📌 Example:
+pay_TjXhaK7K3ypnpl
+
+👇 Sahi UTR bhejo:
+/claim pay_xxxxxxxxxxxx`
+            );
+        }
+
+        clearAwaitingUtr(userId);
+
+        const waitMsg = await ctx.reply(`🔍 Verifying UTR with Razorpay...\n📋 ${paymentId}`);
+        const verifyRes = await verifyUtrViaRazorpay(paymentId);
+
+        if (!verifyRes.verified) {
+            await ctx.deleteMessage(waitMsg.message_id).catch(() => {});
+            return ctx.reply(
+`❌ Verification Failed
+
+${verifyRes.message}
+
+📋 UTR: ${paymentId}
+
+💡 Tips:
+• UTR sahi hai? (must start with "pay_")
+• Payment successful thi?
+• Payment kam se kam ₹20 ka tha?
+• Razorpay link se hi pay kiya?
+
+💳 Plan choose karo:
+/plans`
+            );
+        }
+
+        const verifiedTxnId = verifyRes.transaction.txn_id || paymentId;
+        const users = await getUsers();
+        for (const [uid, userData] of Object.entries(users)) {
+            const existing = userData.transactions?.find(t =>
+                t.txn_id && String(t.txn_id).toLowerCase() === String(verifiedTxnId).toLowerCase()
+            );
+            if (existing) {
+                await ctx.deleteMessage(waitMsg.message_id).catch(() => {});
+                return ctx.reply(
+`⚠️ Already Used!
+
+📋 UTR: ${verifiedTxnId}
+❌ Ye UTR pehle hi claim ho chuki hai.`
+                );
+            }
+        }
+
+        const amount = verifyRes.transaction.amount;
+        const planKey = planKeyFromAmount(amount);
+        const plan = PLANS[planKey];
+
+        const creditResult = await addCredit(userId, verifiedTxnId, amount, planKey);
+        await ctx.deleteMessage(waitMsg.message_id).catch(() => {});
+
+        if (!creditResult.success) {
+            return ctx.reply(`⚠️ ${creditResult.message}`);
+        }
+
+        await ctx.reply(
+`✅ UTR Verified & Credits Added!
+
+🎉 UTR: ${verifiedTxnId}
+💰 Amount: ₹${amount}
+👤 Payer: ${verifyRes.transaction.payer}
+🎯 Plan: ${plan.label}
+🪙 Credits Added: +${plan.credits}
+💳 Total Balance: ${creditResult.user.credits} Credits
+
+🚗 Generate your RC PDF:
+/rc MH05EB5066`,
+            Markup.inlineKeyboard([
+                [Markup.button.callback('📄 Generate RC PDF', 'generate_rc')],
+                [Markup.button.callback('💰 Check Balance', 'check_balance')]
+            ])
+        );
+
+        if (ADMIN_ID && String(userId) !== ADMIN_ID) {
+            try {
+                await ctx.telegram.sendMessage(
+                    ADMIN_ID,
+`🔔 *Payment Claimed (Verified)*
+
+👤 User ID: \`${userId}\` (@${ctx.from.username || ctx.from.first_name})
+💳 UTR: \`${verifiedTxnId}\`
+💰 Amount: ₹${amount}
+🪙 Credits: +${plan.credits}
+📊 Total: ${creditResult.user.credits}`,
+                    { parse_mode: 'Markdown' }
+                );
+            } catch (e) { console.error('Admin notify error:', e.message); }
+        }
+    } catch (err) {
+        console.error('Claim command error:', err);
+        ctx.reply(`❌ Error: ${err.message}`);
+    }
+});
+
+// ============ ADMIN: ADD CREDIT ============
 bot.command('addcredit', async (ctx) => {
     const fromId = String(ctx.from.id);
     if (fromId !== ADMIN_ID) {
@@ -4089,7 +4299,7 @@ fs.mkdir(DATA_DIR, { recursive: true }).then(() => bot.launch())
     console.log(`\n💳 Plans:`);
     console.log(`   ₹20 → 1 Credit | ₹40 → 2 Credits`);
     console.log(`   ₹100 → 5 Credits | ₹200 → 12 Credits`);
-    console.log(`\n📸 Screenshot OCR → Razorpay lookup → 3 of 4 fields → Credit`);
+    console.log(`\n📸 Screenshot → OCR → UTR → Razorpay verify → Credit`);
     console.log(`🔒 One UTR = One Credit Only!`);
     console.log(`👑 Admin ID: ${ADMIN_ID} - Unlimited PDF Access!`);
     console.log(`\n📄 RC PDF Templates:`);
