@@ -2681,9 +2681,16 @@ function validateUsersBackup(parsed) {
         if (!/^\d+$/.test(userId) || !user || typeof user !== 'object' || Array.isArray(user)) {
             throw new Error('Backup contains an invalid user record.');
         }
-        if (!Number.isSafeInteger(Number(user.credits)) || Number(user.credits) < 0) {
-            throw new Error('Backup contains an invalid credit balance.');
+        // Older backups may omit credits for a user that has never purchased any.
+        // Normalize that case before writing the file so arithmetic stays numeric.
+        if (user.credits == null) user.credits = 0;
+        const credits = typeof user.credits === 'string' && user.credits.trim() !== ''
+            ? Number(user.credits.trim())
+            : user.credits;
+        if (!Number.isSafeInteger(credits) || credits < 0) {
+            throw new Error(`Invalid credit balance for user ${userId}: ${JSON.stringify(user.credits)} (expected a non-negative integer).`);
         }
+        user.credits = credits;
         if (user.transactions != null && !Array.isArray(user.transactions)) {
             throw new Error('Backup contains an invalid transaction list.');
         }
@@ -2761,7 +2768,7 @@ bot.on('document', async (ctx) => {
         return ctx.reply(`Backup looks valid and contains ${Object.keys(users).length} user records. This will replace current data. Send /confirmrestore to continue or /cancelrestore to cancel.`);
     } catch (error) {
         console.error('Backup file validation failed:', error.message);
-        return ctx.reply('Could not read that backup. Send a valid users-backup.json file and try again.');
+        return ctx.reply(`Could not restore that backup: ${error.message}`);
     }
 });
 
