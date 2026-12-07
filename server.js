@@ -2873,6 +2873,9 @@ function extractVehicleDataFrom91Azure(response) {
 
 // ============ POLL-LAC-DELTA EXTRACTOR (missing-fields fallback) ============
 function extractVehicleDataFromPoll(response, fallbackRegNo = '') {
+    if (typeof response === 'string') {
+        try { response = JSON.parse(response); } catch { return null; }
+    }
     if (!response || typeof response !== 'object') return null;
     if (response.success === false || response.data?.success === false) return null;
 
