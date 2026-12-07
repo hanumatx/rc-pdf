@@ -2871,6 +2871,211 @@ function extractVehicleDataFrom91Azure(response) {
     };
 }
 
+// ============ POLL-LAC-DELTA EXTRACTOR (missing-fields fallback) ============
+function extractVehicleDataFromPoll(response, fallbackRegNo = '') {
+    if (!response || typeof response !== 'object') return null;
+    if (response.success === false || response.data?.success === false) return null;
+
+    const d = response?.data?.data && typeof response.data.data === 'object'
+        ? response.data.data
+        : (response?.data && typeof response.data === 'object' ? response.data : null);
+    if (!d || typeof d !== 'object') return null;
+
+    const pick = (...values) => {
+        for (const value of values) {
+            if (value === null || value === undefined) continue;
+            const text = String(value).trim();
+            if (text && !/^(NA|N\/A|NULL|UNDEFINED)$/i.test(text)) return text;
+        }
+        return 'NA';
+    };
+
+    const toDDMMYYYY = (value) => {
+        const text = pick(value);
+        if (text === 'NA') return 'NA';
+        let match = text.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:T.*)?$/);
+        if (match) return `${match[3].padStart(2, '0')}/${match[2].padStart(2, '0')}/${match[1]}`;
+        match = text.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+        if (match) return `${match[1].padStart(2, '0')}/${match[2].padStart(2, '0')}/${match[3]}`;
+        match = text.match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/);
+        if (match) {
+            const months = { jan: '01', feb: '02', mar: '03', apr: '04', may: '05', jun: '06', jul: '07', aug: '08', sep: '09', oct: '10', nov: '11', dec: '12' };
+            return `${match[1].padStart(2, '0')}/${months[match[2].toLowerCase()] || match[2]}/${match[3]}`;
+        }
+        return text;
+    };
+
+    const maskedId = (value) => /X{3,}|\*{3,}|[*●•]/i.test(String(value));
+    const oth = d.othherData && typeof d.othherData === 'object' ? d.othherData : {};
+    const ins = d.insurance && typeof d.insurance === 'object' ? d.insurance : {};
+
+    const hasAnyField = [
+        d.RegNumber, oth.owner_name, d.name, oth.chassisNo, oth.engineNo,
+        d.brand, d.model, d.vahanModel
+    ].some((v) => pick(v) !== 'NA');
+    if (!hasAnyField) return null;
+
+    const rtoCode = pick(d.rtoCode, d.rtoDetail?.rto);
+    const rawRegSuffix = pick(d.RegNumber, d.regNumber, d.reg_number);
+    const cleanRegSuffix = rawRegSuffix !== 'NA' ? rawRegSuffix.replace(/[^A-Za-z0-9]/g, '').toUpperCase() : '';
+    const cleanRtoCode = rtoCode !== 'NA' ? rtoCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase() : '';
+
+    let regnNo = 'NA';
+    const isFullRegNo = (val) => /^[A-Z]{2}\d{1,2}[A-Z]{1,3}\d{1,4}$/.test(val);
+    if (cleanRegSuffix && cleanRtoCode && cleanRegSuffix.startsWith(cleanRtoCode) && isFullRegNo(cleanRegSuffix)) {
+        regnNo = cleanRegSuffix;
+    } else if (cleanRtoCode && cleanRegSuffix) {
+        regnNo = `${cleanRtoCode}${cleanRegSuffix}`;
+    } else if (cleanRegSuffix && isFullRegNo(cleanRegSuffix)) {
+        regnNo = cleanRegSuffix;
+    } else {
+        regnNo = pick(fallbackRegNo, cleanRegSuffix);
+    }
+
+    const stateCodeRaw = pick(d.rtoState, d.rtoDetail?.state, cleanRtoCode, regnNo === 'NA' ? null : regnNo.slice(0, 2));
+    const stateCode = stateCodeRaw === 'NA' ? 'NA' : stateCodeRaw.slice(0, 2).toUpperCase();
+    const state = stateCode !== 'NA' ? (STATE_MAP[stateCode] || 'NA') : 'NA';
+
+    const address = pick(oth.corosAddress, oth.permanentAddress, d.address);
+    const pincode = address !== 'NA' ? (address.match(/\b\d{6}\b/)?.[0] || 'NA') : 'NA';
+    const city = pick(d.city, d.rtoCity, d.rtoDetail?.city, d.rto_name);
+    const registeredAt = pick(d.rto_name, d.rtoCity, d.rtoDetail?.city, d.city);
+
+    let sonOf = pick(oth.father_name, d.father_name);
+    if (sonOf !== 'NA') {
+        sonOf = sonOf.replace(/^\s*[SDWC]\/O\.?\s*/i, '').trim() || 'NA';
+    }
+
+    const engineRaw = pick(oth.engineNo, oth.engine_no, d.engineNo);
+    const chassisRaw = pick(oth.chassisNo, oth.chassis_no, d.chassisNo);
+
+    const financerRaw = pick(oth.finenciarName, oth.financerName, oth.financierName, d.financer);
+    const financerDetails = /^(ON CASH|NONE|CASH)$/i.test(financerRaw) ? 'NA' : financerRaw;
+    const financed = financerDetails !== 'NA';
+
+    const fitnessExpiry = toDDMMYYYY(pick(oth.fitness, d.fitness, d.fit_up_to));
+    const insuranceExpiry = toDDMMYYYY(pick(d.previousPolicyExpDateObj, d.previousPolicyExpDate, ins.insurance_upto));
+    const pucExpiry = toDDMMYYYY(ins.pucc_upto);
+
+    let manufacturingDate = 'NA';
+    const regYear = pick(d.reg_year);
+    const regMonth = pick(d.reg_month);
+    if (regMonth !== 'NA' && regYear !== 'NA') {
+        manufacturingDate = `${regMonth.padStart(2, '0')}/${regYear}`;
+    } else if (regYear !== 'NA') {
+        manufacturingDate = `01/${regYear}`;
+    }
+
+    const maker = pick(d.brand, d.logo);
+    const model = pick(d.vahanModel, d.model, d.flaModel);
+    const variant = pick(d.vahanModel, d.flaModel, d.model);
+
+    const rawType = pick(d.type, response.vehicle_type);
+    let vehicleClass = rawType;
+    if (rawType !== 'NA') {
+        const lowerType = rawType.toLowerCase();
+        if (['car', '4w', 'lmv', 'four_wheeler', 'private_car'].includes(lowerType)) {
+            vehicleClass = 'Motor Cab';
+        } else if (['bike', 'scooter', '2w', 'two_wheeler', 'motorcycle', 'm-cycle'].includes(lowerType)) {
+            vehicleClass = 'Motorcycle/Scooter';
+        } else if (['cv', 'hgv', 'goods', 'truck', 'commercial'].includes(lowerType)) {
+            vehicleClass = 'Goods Carrier(HGV)';
+        }
+    }
+
+    // Extract fuel/cc/seating from variant list only when unambiguous or matched in vahanModel
+    const variants = Array.isArray(d.variant?.variant) ? d.variant.variant : [];
+    let fuelType = pick(d.fuel_type, d.fuel);
+    if (fuelType === 'NA' && variants.length > 0) {
+        const uniqueFuels = [...new Set(variants.map(v => pick(v?.fuel_type).toUpperCase()).filter(v => v !== 'NA'))];
+        if (uniqueFuels.length === 1) {
+            fuelType = uniqueFuels[0];
+        } else if (model !== 'NA') {
+            const mFuel = model.toUpperCase().match(/\b(DIESEL|PETROL|CNG|LPG|ELECTRIC|HYBRID)\b/);
+            if (mFuel) fuelType = mFuel[1];
+        }
+    }
+
+    let cubicCapacity = pick(d.cc, d.cubic_capacity);
+    if (cubicCapacity === 'NA' && variants.length > 0) {
+        const uniqueCCs = [...new Set(variants.map(v => Number(v?.cc)).filter(n => Number.isFinite(n) && n > 0))];
+        if (uniqueCCs.length === 1) {
+            cubicCapacity = String(uniqueCCs[0]);
+        }
+    }
+
+    let seatCapacity = pick(d.seats, d.seat_capacity);
+    if (seatCapacity === 'NA' && variants.length > 0) {
+        const uniqueSeats = [...new Set(variants.map(v => Number(v?.seating)).filter(n => Number.isFinite(n) && n > 0))];
+        if (uniqueSeats.length === 1) {
+            seatCapacity = String(uniqueSeats[0]);
+        } else if (model !== 'NA') {
+            const seatMatch = model.match(/\b(\d{1,2})\s*(?:S|STR)\b/i);
+            if (seatMatch && (uniqueSeats.length === 0 || uniqueSeats.includes(Number(seatMatch[1])))) {
+                seatCapacity = seatMatch[1];
+            }
+        }
+    }
+
+    return {
+        regnNo,
+        dateOfRegn: toDDMMYYYY(pick(d.reg_date, d.registration_date)),
+        regnValidity: fitnessExpiry,
+        chassisNumber: chassisRaw !== 'NA' && !maskedId(chassisRaw) ? chassisRaw : 'NA',
+        engineNumber: engineRaw !== 'NA' && !maskedId(engineRaw) ? engineRaw : 'NA',
+        ownerName: pick(oth.owner_name, d.name, d.owner_name),
+        sonOf,
+        address,
+        ownerSerial: '1',
+        maker,
+        model,
+        fuelType,
+        vehicleClass,
+        cylinders: 'NA',
+        cubicCapacity,
+        manufacturingDate,
+        manufacturerDate: manufacturingDate,
+        stateCode,
+        normsType: 'NA',
+        registeredAt,
+        seatCapacity,
+        unladenWeight: 'NA',
+        wheelbase: 'NA',
+        bodyType: 'NA',
+        color: 'NA',
+        financerDetails,
+        financed,
+        insuranceCompany: pick(ins.insurance_comp, ins.fla_insurance_comp),
+        insurancePolicyNumber: pick(ins.insurance_policy_no),
+        insuranceExpiryDate: insuranceExpiry,
+        insuranceUpto: insuranceExpiry,
+        pucNumber: pick(ins.pucc_no),
+        pucExpiryDate: pucExpiry,
+        fitnessExpiryDate: fitnessExpiry,
+        fitUpTo: fitnessExpiry,
+        taxPaidUpto: 'NA',
+        taxUpto: 'NA',
+        vehicleStatus: 'NA',
+        blacklistStatus: 'NA',
+        permitType: 'NA',
+        permitNumber: 'NA',
+        permitIssueDate: 'NA',
+        permitValidFrom: 'NA',
+        permitValidUpto: 'NA',
+        vehicleCategory: rawType,
+        vehicleGrossWeight: 'NA',
+        sleeperCapacity: '0',
+        standingCapacity: '0',
+        yearOfPurchase: regYear,
+        pincode,
+        city,
+        state,
+        vehicleAge: 'NA',
+        variant,
+        nocDetails: 'NA'
+    };
+}
+
 // ============ getVehicleData ============
 async function getVehicleData(vehicleNumber) {
     try {
@@ -3151,6 +3356,61 @@ async function getVehicleData(vehicleNumber) {
             }
             if (src.engineNumber && !isMaskedId(src.engineNumber)) {
                 finalData.engineNumber = src.engineNumber;
+            }
+        }
+
+        // ========== POLL-LAC-DELTA (fill any data missed in main APIs) ==========
+        const pollFillKeys = [
+            'regnNo', 'dateOfRegn', 'regnValidity', 'chassisNumber', 'engineNumber',
+            'ownerName', 'address', 'maker', 'model', 'fuelType', 'vehicleClass',
+            'cubicCapacity', 'manufacturingDate', 'manufacturerDate', 'stateCode',
+            'registeredAt', 'seatCapacity', 'financerDetails', 'insuranceCompany',
+            'insurancePolicyNumber', 'insuranceExpiryDate', 'insuranceUpto',
+            'pucNumber', 'fitnessExpiryDate', 'fitUpTo', 'vehicleCategory',
+            'yearOfPurchase', 'pincode', 'city', 'state', 'variant'
+        ];
+        const hasMissingForPoll = pollFillKeys.some((key) => {
+            const val = finalData[key];
+            if (key === 'ownerName') return !isValidUnmaskedName(val);
+            if (key === 'engineNumber' || key === 'chassisNumber') return isMaskedId(val);
+            return val === 'NA' || val === '' || val === null || val === undefined;
+        });
+
+        if (hasMissingForPoll) {
+            try {
+                const pollUrl = `https://poll-lac-delta.vercel.app/vehicle/${encodeURIComponent(cleanNumber)}`;
+                const pollRes = await axios.get(pollUrl, {
+                    timeout: 15000,
+                    headers: { 'Accept': 'application/json' }
+                });
+                const pollData = extractVehicleDataFromPoll(pollRes.data, cleanNumber);
+                if (pollData) {
+                    for (const [key, value] of Object.entries(pollData)) {
+                        if (key === 'ownerName') {
+                            if (isValidUnmaskedName(value) && !isValidUnmaskedName(finalData.ownerName)) {
+                                finalData.ownerName = value;
+                            }
+                            continue;
+                        }
+                        if (key === 'ownerSerial') continue;
+                        if ((key === 'engineNumber' || key === 'chassisNumber') && isMaskedId(value)) {
+                            continue;
+                        }
+                        const currentVal = finalData[key];
+                        const isCurrentEmpty = (key === 'engineNumber' || key === 'chassisNumber')
+                            ? isMaskedId(currentVal)
+                            : (currentVal === 'NA' || currentVal === '' || currentVal === null || currentVal === undefined);
+                        const isValueValid = value !== 'NA' && value !== '' && value !== null && value !== undefined;
+                        if (isCurrentEmpty && isValueValid) {
+                            finalData[key] = value;
+                        }
+                    }
+                    if (finalData.financerDetails && finalData.financerDetails !== 'NA') {
+                        finalData.financed = true;
+                    }
+                }
+            } catch (e) {
+                console.error('Poll API error:', e.message);
             }
         }
 
@@ -5079,6 +5339,45 @@ app.get('/api/lodi', async (req, res) => {
     }
 });
 
+// ============ POLL-LAC-DELTA API ROUTE ============
+app.get('/api/poll', async (req, res) => {
+    try {
+        const { vehicle_number, regn_no } = req.query;
+        const reg = vehicle_number || regn_no;
+        if (!reg) {
+            return res.status(400).json({
+                success: false,
+                error: 'vehicle_number or regn_no query parameter is required'
+            });
+        }
+
+        const cleanNumber = reg.toUpperCase().trim().replace(/\s/g, '');
+        const apiUrl = `https://poll-lac-delta.vercel.app/vehicle/${encodeURIComponent(cleanNumber)}`;
+        const response = await axios.get(apiUrl, {
+            timeout: 15000,
+            headers: { 'Accept': 'application/json' }
+        });
+
+        const extractedData = extractVehicleDataFromPoll(response.data, cleanNumber);
+        if (extractedData) {
+            return res.json({
+                success: true,
+                source: 'poll',
+                raw: response.data,
+                extracted: extractedData
+            });
+        } else {
+            return res.status(404).json({
+                success: false,
+                error: 'Vehicle not found in Poll API'
+            });
+        }
+    } catch (error) {
+        console.error('Poll API error:', error.message);
+        res.status(500).json({ success: false, error: error.message });
+    }
+});
+
 app.get('/api/vehicle-full', async (req, res) => {
     try {
         const { regn_no } = req.query;
@@ -5164,6 +5463,13 @@ app.get('/api/vehicle-full', async (req, res) => {
             if (azure91Res.data) result.sources.azure_91 = { success: true, data: azure91Res.data };
         } catch (e) { result.sources.azure_91 = { success: false, error: e.message }; }
 
+        try {
+            const pollRes = await axios.get(`https://poll-lac-delta.vercel.app/vehicle/${encodeURIComponent(cleanNumber)}`, {
+                timeout: 10000, headers: { 'Accept': 'application/json' }
+            });
+            if (pollRes.data) result.sources.poll = { success: true, data: pollRes.data };
+        } catch (e) { result.sources.poll = { success: false, error: e.message }; }
+
         const mergedData = await getVehicleData(cleanNumber);
         result.merged = mergedData;
 
@@ -5195,6 +5501,7 @@ fs.mkdir(DATA_DIR, { recursive: true }).then(() => bot.launch())
     console.log(`   GET /api/acko?vehicle_number=xxx`);
     console.log(`   GET /api/nbinsurance?vehicle_number=xxx`);
     console.log(`   GET /api/lodi?vehicle_number=xxx`);
+    console.log(`   GET /api/poll?vehicle_number=xxx`);
     console.log(`   GET /api/vehicle-details?regn_no=xxx`);
     console.log(`   GET /api/vehicle-full?regn_no=xxx`);
     console.log(`   GET /health`);
@@ -5223,6 +5530,7 @@ fs.mkdir(DATA_DIR, { recursive: true }).then(() => bot.launch())
     console.log(`   5. primary / cjpindiax / randkikichut / chuchirandiki / nbinsurance`);
     console.log(`   6. lodi        ← last, only fill still-missing (NO engine/chassis)`);
     console.log(`   7. 91-azure    ← final fallback for all remaining details`);
+    console.log(`   8. poll        ← fallback to fill any still-missing details`);
     console.log(`\n🔒 Owner: Vahango unmasked name first, else other APIs — never S***AR / ****`);
     console.log(`🔑 Engine/Chassis: rc-pdf-api → kknkn only (Vahango/Lodi XXXX skipped)`);
     console.log(`📅 Dates (fitness/regnValidity/insurance): Vahango → DD/MM/YYYY`);
@@ -5241,3 +5549,4 @@ process.once('SIGTERM', () => {
     bot.stop('SIGTERM');
     process.exit(0);
 });
+  
