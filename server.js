@@ -3081,147 +3081,121 @@ async function getVehicleData(vehicleNumber) {
     try {
         const cleanNumber = vehicleNumber.toUpperCase().trim().replace(/\s/g, '');
 
-        let formData = null;
-        try {
-            const apiUrl = `https://thumping-showcase-finlike.ngrok-free.dev/api/vehicle-details-only?regn_no=${cleanNumber}`;
-            const apiRes = await axios.get(apiUrl, { timeout: 10000 });
-            const data = apiRes.data;
-            formData = extractVehicleData(data, 'v2');
-        } catch (e) {
-            formData = {};
-        }
-
-        let cjpData = null;
-        try {
-            const cjpUrl = `https://cjpindiax.vercel.app/api/vehicle-details/${cleanNumber}`;
-            const cjpRes = await axios.get(cjpUrl, {
-                timeout: 15000,
-                headers: { 'Accept': 'application/json' }
-            });
-            if (cjpRes.data) {
-                cjpData = extractVehicleDataFromCjpindiax(cjpRes.data);
-            }
-        } catch (e) {}
-
-        let randData = null;
-        try {
-            const randkikichutUrl = `https://randkikichut.vercel.app/?vehicle_number=${cleanNumber}`;
-            const randRes = await axios.get(randkikichutUrl, {
-                timeout: 15000,
-                headers: { 'Accept': 'application/json' }
-            });
-            if (randRes.data && randRes.data.data) {
-                randData = extractVehicleDataFromRandkikichut(randRes.data);
-            }
-        } catch (e) {}
-
-        let chuchiData = null;
-        try {
-            const chuchiUrl = `https://chuchirandiki.vercel.app/api/vehicle?reg_no=${cleanNumber}`;
-            const chuchiRes = await axios.get(chuchiUrl, {
-                timeout: 15000,
-                headers: { 'Accept': 'application/json' }
-            });
-            if (chuchiRes.data && chuchiRes.data.success) {
-                chuchiData = extractVehicleDataFromChuchirandiki(chuchiRes.data);
-            }
-        } catch (e) {}
-
-        let rcPdfApiData = null;
-        try {
-            const rcPdfApiUrl = `https://rc-pdf-api-olive.vercel.app/api/vehicle-details/${cleanNumber}`;
-            const rcPdfApiRes = await axios.get(rcPdfApiUrl, {
-                timeout: 15000,
-                headers: { 'Accept': 'application/json' }
-            });
-            if (rcPdfApiRes.data) {
-                rcPdfApiData = extractVehicleDataFromRcPdfApi(rcPdfApiRes.data);
-            }
-        } catch (e) {}
-
-        let kknknData = null;
-        try {
-            const kknknUrl = `https://kknkn.vercel.app/vehicle/${cleanNumber}`;
-            const kknknRes = await axios.get(kknknUrl, { timeout: 10000 });
-            if (kknknRes.data) {
-                kknknData = extractVehicleDataFromKknkn(kknknRes.data);
-            }
-        } catch (e) {}
-
-        // ============ VAHANGO (NEW FORMAT) ============
-        let vahangoData = null;
-        try {
-            const vahangoUrl = `https://vahango-gray.vercel.app/api/rc?reg_number=${cleanNumber}`;
-            const vahangoRes = await axios.get(vahangoUrl, {
-                timeout: 15000,
-                headers: { 'Accept': 'application/json' }
-            });
-            // New format: { success: true, data: {...} }  OR old: vehicleinfo / vahango
-            if (vahangoRes.data && (
-                vahangoRes.data.vehicleinfo ||
-                vahangoRes.data.vahango ||
-                vahangoRes.data.success === true ||
-                vahangoRes.data.data ||
-                (vahangoRes.data.status === true && vahangoRes.data.data)
-            )) {
-                vahangoData = extractVehicleDataFromVahango(vahangoRes.data);
-            }
-        } catch (e) {
-            console.error('Vahango API error:', e.message);
-        }
-
-        // ============ ACKO (address fallback + others) ============
-        let ackoData = null;
-        try {
-            const ackoUrl = `https://acko-psi.vercel.app/api/vehicle?reg_no=${cleanNumber}`;
-            const ackoRes = await axios.get(ackoUrl, {
-                timeout: 15000,
-                headers: { 'Accept': 'application/json' }
-            });
-            if (ackoRes.data && ackoRes.data.success && ackoRes.data.data) {
-                ackoData = extractVehicleDataFromAcko(ackoRes.data);
-            }
-        } catch (e) {
-            console.error('Acko API error:', e.message);
-        }
-
-        // ============ NB INSURANCE (engine/chassis/reg_date) ============
-        let nbData = null;
-        try {
-            nbData = await fetchNBInsuranceData(cleanNumber);
-        } catch (e) {
-            console.error('NB Insurance fetch error:', e.message);
-        }
-
-        // ============ LODI-ALPHA (fill missing details — NO engine/chassis) ============
-        let lodiData = null;
-        try {
-            const lodiUrl = `https://lodi-alpha.vercel.app/?reg_number=${cleanNumber}`;
-            const lodiRes = await axios.get(lodiUrl, {
-                timeout: 15000,
-                headers: { 'Accept': 'application/json' }
-            });
-            if (lodiRes.data && lodiRes.data.status === true) {
-                lodiData = extractVehicleDataFromLodi(lodiRes.data);
-            }
-        } catch (e) {
-            console.error('Lodi API error:', e.message);
-        }
-
-        // ============ 91-AZURE (final fallback for any remaining field) ============
-        let azure91Data = null;
-        try {
-            const azure91Url = `https://91-azure.vercel.app/rc?regNo=${encodeURIComponent(cleanNumber)}`;
-            const azure91Res = await axios.get(azure91Url, {
-                timeout: 15000,
-                headers: { 'Accept': 'application/json' }
-            });
-            if (azure91Res.data?.data && typeof azure91Res.data.data === 'object') {
-                azure91Data = extractVehicleDataFrom91Azure(azure91Res.data);
-            }
-        } catch (e) {
-            console.error('91-Azure API error:', e.message);
-        }
+        const [
+            formData,
+            cjpData,
+            randData,
+            chuchiData,
+            rcPdfApiData,
+            kknknData,
+            vahangoData,
+            ackoData,
+            nbData,
+            lodiData,
+            azure91Data
+        ] = await Promise.all([
+            (async () => {
+                try {
+                    const apiUrl = `https://thumping-showcase-finlike.ngrok-free.dev/api/vehicle-details-only?regn_no=${cleanNumber}`;
+                    const apiRes = await axios.get(apiUrl, { timeout: 10000 });
+                    return extractVehicleData(apiRes.data, 'v2');
+                } catch (e) {
+                    return {};
+                }
+            })(),
+            (async () => {
+                try {
+                    const cjpUrl = `https://cjpindiax.vercel.app/api/vehicle-details/${cleanNumber}`;
+                    const cjpRes = await axios.get(cjpUrl, { timeout: 15000, headers: { 'Accept': 'application/json' } });
+                    return cjpRes.data ? extractVehicleDataFromCjpindiax(cjpRes.data) : null;
+                } catch (e) { return null; }
+            })(),
+            (async () => {
+                try {
+                    const randkikichutUrl = `https://randkikichut.vercel.app/?vehicle_number=${cleanNumber}`;
+                    const randRes = await axios.get(randkikichutUrl, { timeout: 15000, headers: { 'Accept': 'application/json' } });
+                    return (randRes.data && randRes.data.data) ? extractVehicleDataFromRandkikichut(randRes.data) : null;
+                } catch (e) { return null; }
+            })(),
+            (async () => {
+                try {
+                    const chuchiUrl = `https://chuchirandiki.vercel.app/api/vehicle?reg_no=${cleanNumber}`;
+                    const chuchiRes = await axios.get(chuchiUrl, { timeout: 15000, headers: { 'Accept': 'application/json' } });
+                    return (chuchiRes.data && chuchiRes.data.success) ? extractVehicleDataFromChuchirandiki(chuchiRes.data) : null;
+                } catch (e) { return null; }
+            })(),
+            (async () => {
+                try {
+                    const rcPdfApiUrl = `https://rc-pdf-api-olive.vercel.app/api/vehicle-details/${cleanNumber}`;
+                    const rcPdfApiRes = await axios.get(rcPdfApiUrl, { timeout: 15000, headers: { 'Accept': 'application/json' } });
+                    return rcPdfApiRes.data ? extractVehicleDataFromRcPdfApi(rcPdfApiRes.data) : null;
+                } catch (e) { return null; }
+            })(),
+            (async () => {
+                try {
+                    const kknknUrl = `https://kknkn.vercel.app/vehicle/${cleanNumber}`;
+                    const kknknRes = await axios.get(kknknUrl, { timeout: 10000 });
+                    return kknknRes.data ? extractVehicleDataFromKknkn(kknknRes.data) : null;
+                } catch (e) { return null; }
+            })(),
+            (async () => {
+                try {
+                    const vahangoUrl = `https://vahango-gray.vercel.app/api/rc?reg_number=${cleanNumber}`;
+                    const vahangoRes = await axios.get(vahangoUrl, { timeout: 15000, headers: { 'Accept': 'application/json' } });
+                    if (vahangoRes.data && (
+                        vahangoRes.data.vehicleinfo ||
+                        vahangoRes.data.vahango ||
+                        vahangoRes.data.success === true ||
+                        vahangoRes.data.data ||
+                        (vahangoRes.data.status === true && vahangoRes.data.data)
+                    )) {
+                        return extractVehicleDataFromVahango(vahangoRes.data);
+                    }
+                    return null;
+                } catch (e) {
+                    console.error('Vahango API error:', e.message);
+                    return null;
+                }
+            })(),
+            (async () => {
+                try {
+                    const ackoUrl = `https://acko-psi.vercel.app/api/vehicle?reg_no=${cleanNumber}`;
+                    const ackoRes = await axios.get(ackoUrl, { timeout: 15000, headers: { 'Accept': 'application/json' } });
+                    return (ackoRes.data && ackoRes.data.success && ackoRes.data.data) ? extractVehicleDataFromAcko(ackoRes.data) : null;
+                } catch (e) {
+                    console.error('Acko API error:', e.message);
+                    return null;
+                }
+            })(),
+            (async () => {
+                try {
+                    return await fetchNBInsuranceData(cleanNumber);
+                } catch (e) {
+                    console.error('NB Insurance fetch error:', e.message);
+                    return null;
+                }
+            })(),
+            (async () => {
+                try {
+                    const lodiUrl = `https://lodi-alpha.vercel.app/?reg_number=${cleanNumber}`;
+                    const lodiRes = await axios.get(lodiUrl, { timeout: 15000, headers: { 'Accept': 'application/json' } });
+                    return (lodiRes.data && lodiRes.data.status === true) ? extractVehicleDataFromLodi(lodiRes.data) : null;
+                } catch (e) {
+                    console.error('Lodi API error:', e.message);
+                    return null;
+                }
+            })(),
+            (async () => {
+                try {
+                    const azure91Url = `https://91-azure.vercel.app/rc?regNo=${encodeURIComponent(cleanNumber)}`;
+                    const azure91Res = await axios.get(azure91Url, { timeout: 15000, headers: { 'Accept': 'application/json' } });
+                    return (azure91Res.data?.data && typeof azure91Res.data.data === 'object') ? extractVehicleDataFrom91Azure(azure91Res.data) : null;
+                } catch (e) {
+                    console.error('91-Azure API error:', e.message);
+                    return null;
+                }
+            })()
+        ]);
 
         const template = {
             regnNo: 'NA', dateOfRegn: 'NA', regnValidity: 'NA', chassisNumber: 'NA',
@@ -3279,9 +3253,19 @@ async function getVehicleData(vehicleNumber) {
             return true;
         }
         function isMaskedId(val) {
-            if (!val || val === 'NA' || val === '') return true;
-            const s = String(val);
-            if (/X{3,}/i.test(s) || /\*{3,}/.test(s)) return true;
+            if (!val) return true;
+            const s = String(val).trim();
+            if (!s || /^(NA|N\/A|NULL|UNDEFINED)$/i.test(s)) return true;
+            if (/X{2,}/i.test(s) || /\*{2,}/.test(s) || /[*●•]/.test(s)) return true;
+            return false;
+        }
+        function isMissingFieldValue(key, val) {
+            if (key === 'ownerName') return !isValidUnmaskedName(val);
+            if (key === 'engineNumber' || key === 'chassisNumber') return isMaskedId(val);
+            if (val === null || val === undefined) return true;
+            const s = String(val).trim();
+            if (!s || /^(NA|N\/A|NULL|UNDEFINED)$/i.test(s)) return true;
+            if (key === 'address' && (/^[,\s\-]*999999$/.test(s) || /^[,\s.\-]+$/.test(s))) return true;
             return false;
         }
 
@@ -3369,48 +3353,51 @@ async function getVehicleData(vehicleNumber) {
             'pucNumber', 'fitnessExpiryDate', 'fitUpTo', 'vehicleCategory',
             'yearOfPurchase', 'pincode', 'city', 'state', 'variant'
         ];
-        const hasMissingForPoll = pollFillKeys.some((key) => {
-            const val = finalData[key];
-            if (key === 'ownerName') return !isValidUnmaskedName(val);
-            if (key === 'engineNumber' || key === 'chassisNumber') return isMaskedId(val);
-            return val === 'NA' || val === '' || val === null || val === undefined;
-        });
+        const missingKeysForPoll = pollFillKeys.filter((key) => isMissingFieldValue(key, finalData[key]));
 
-        if (hasMissingForPoll) {
-            try {
-                const pollUrl = `https://poll-lac-delta.vercel.app/vehicle/${encodeURIComponent(cleanNumber)}`;
-                const pollRes = await axios.get(pollUrl, {
-                    timeout: 15000,
-                    headers: { 'Accept': 'application/json' }
-                });
-                const pollData = extractVehicleDataFromPoll(pollRes.data, cleanNumber);
-                if (pollData) {
-                    for (const [key, value] of Object.entries(pollData)) {
-                        if (key === 'ownerName') {
-                            if (isValidUnmaskedName(value) && !isValidUnmaskedName(finalData.ownerName)) {
-                                finalData.ownerName = value;
-                            }
-                            continue;
+        if (missingKeysForPoll.length > 0) {
+            const pollUrl = `https://poll-lac-delta.vercel.app/vehicle/${encodeURIComponent(cleanNumber)}`;
+            let pollData = null;
+            for (let attempt = 1; attempt <= 2; attempt++) {
+                try {
+                    const pollRes = await axios.get(pollUrl, {
+                        timeout: 30000,
+                        headers: {
+                            'Accept': 'application/json',
+                            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
                         }
-                        if (key === 'ownerSerial') continue;
-                        if ((key === 'engineNumber' || key === 'chassisNumber') && isMaskedId(value)) {
-                            continue;
+                    });
+                    pollData = extractVehicleDataFromPoll(pollRes.data, cleanNumber);
+                    if (pollData) break;
+                } catch (e) {
+                    console.error(`Poll API error (attempt ${attempt}):`, e.message);
+                }
+            }
+
+            if (pollData) {
+                const filledFields = [];
+                for (const [key, value] of Object.entries(pollData)) {
+                    if (key === 'ownerName') {
+                        if (isValidUnmaskedName(value) && !isValidUnmaskedName(finalData.ownerName)) {
+                            finalData.ownerName = value;
+                            filledFields.push(key);
                         }
-                        const currentVal = finalData[key];
-                        const isCurrentEmpty = (key === 'engineNumber' || key === 'chassisNumber')
-                            ? isMaskedId(currentVal)
-                            : (currentVal === 'NA' || currentVal === '' || currentVal === null || currentVal === undefined);
-                        const isValueValid = value !== 'NA' && value !== '' && value !== null && value !== undefined;
-                        if (isCurrentEmpty && isValueValid) {
-                            finalData[key] = value;
-                        }
+                        continue;
                     }
-                    if (finalData.financerDetails && finalData.financerDetails !== 'NA') {
-                        finalData.financed = true;
+                    if (key === 'ownerSerial') continue;
+                    if ((key === 'engineNumber' || key === 'chassisNumber') && isMaskedId(value)) {
+                        continue;
+                    }
+                    const isValueValid = !isMissingFieldValue(key, value);
+                    if (isMissingFieldValue(key, finalData[key]) && isValueValid) {
+                        finalData[key] = value;
+                        filledFields.push(key);
                     }
                 }
-            } catch (e) {
-                console.error('Poll API error:', e.message);
+                if (finalData.financerDetails && finalData.financerDetails !== 'NA') {
+                    finalData.financed = true;
+                }
+                console.log(`✅ Poll API filled (${filledFields.length}):`, filledFields.join(', ') || 'none');
             }
         }
 
